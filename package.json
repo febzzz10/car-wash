@@ -23,7 +23,7 @@
     "pretest": "npm run test:deployment && npm run test:migration",
     "test": "npm run test --workspaces --if-present",
     "test:deployment": "node --test scripts/cloudflare-deployment.test.mjs",
-    "test:migration": "node --test scripts/cloudflare-migration.test.mjs",
+    "test:migration": "node --test scripts/cloudflare-migration.test.mjs scripts/migration-safety.test.mjs scripts/migration-safety-cli.test.mjs",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "typecheck": "npm run typecheck --workspaces --if-present"

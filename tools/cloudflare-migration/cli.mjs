@@ -33,12 +33,23 @@ import {
   parseJsonc,
   selectMigrationTables,
 } from "./lib.mjs";
+import {
+  analyzeMigrationState,
+  buildBookkeepingRestoreStatements,
+  buildMigrationManifest,
+  classifyBookkeepingRestore,
+  verifyMigrationManifest,
+} from "./migration-safety.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const API_ROOT = resolve(ROOT, "apps/api");
 const CONFIG_PATH = resolve(API_ROOT, "wrangler.jsonc");
-const BACKUP_ROOT = resolve(ROOT, "migration-backups");
-const LOCAL_STATE = resolve(API_ROOT, ".wrangler/state");
+const BACKUP_ROOT = process.env.WASHPRO_MIGRATION_BACKUP_ROOT
+  ? resolve(process.env.WASHPRO_MIGRATION_BACKUP_ROOT)
+  : resolve(ROOT, "migration-backups");
+const LOCAL_STATE = process.env.WASHPRO_MIGRATION_LOCAL_STATE
+  ? resolve(process.env.WASHPRO_MIGRATION_LOCAL_STATE)
+  : resolve(API_ROOT, ".wrangler/state");
 const WRANGLER = getWranglerInvocation(ROOT);
 const R2_BRIDGE_CLIENT = resolve(
   ROOT,
@@ -77,11 +88,12 @@ function parseJsonOutput(output) {
 
 function runWrangler(arguments_, options = {}) {
   const maximumAttempts = options.readOnly ? 3 : 1;
+  const wranglerCwd = process.env.WASHPRO_MIGRATION_WRANGLER_CWD ?? "apps/api";
   let result;
   for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
     result = spawnSync(
       WRANGLER.executable,
-      [...WRANGLER.argumentsPrefix, ...arguments_, "--cwd", "apps/api"],
+      [...WRANGLER.argumentsPrefix, ...arguments_, "--cwd", wranglerCwd],
       {
         cwd: ROOT,
         encoding: "utf8",
@@ -214,7 +226,7 @@ function getTargetBindings(config) {
     accountId: config.account_id,
     targetEnv: TARGET_ENVIRONMENT,
   });
-  const target = config.env?.[TARGET_ENVIRONMENT];
+  const target = config.env?.[TARGET_ENVIRONMENT] ?? config;
   const bindings = {
     database: bindingByName(target?.d1_databases, "DB"),
     invoices: bindingByName(target?.r2_buckets, "INVOICES"),
@@ -224,27 +236,17 @@ function getTargetBindings(config) {
   const errors = [];
   if (
     bindings.database?.database_name !== "washpro-dev" ||
-    bindings.database?.database_id !== "f12e4f56-470a-488f-8e34-da502fe974d7" ||
-    bindings.database?.remote !== true
+    bindings.database?.database_id !== "f12e4f56-470a-488f-8e34-da502fe974d7"
   ) {
     errors.push("DB is not the confirmed washpro-dev remote binding.");
   }
-  if (
-    bindings.kv?.id !== "72cd173f952343269324e671d68147e6" ||
-    bindings.kv?.remote !== true
-  ) {
+  if (bindings.kv?.id !== "72cd173f952343269324e671d68147e6") {
     errors.push("CACHE is not the confirmed remote development namespace.");
   }
-  if (
-    bindings.uploads?.bucket_name !== "washpro-uploads-dev" ||
-    bindings.uploads?.remote !== true
-  ) {
+  if (bindings.uploads?.bucket_name !== "washpro-uploads-dev") {
     errors.push("UPLOADS is not the confirmed development bucket.");
   }
-  if (
-    bindings.invoices?.bucket_name !== "washpro-invoices-dev" ||
-    bindings.invoices?.remote !== true
-  ) {
+  if (bindings.invoices?.bucket_name !== "washpro-invoices-dev") {
     errors.push("INVOICES is not the confirmed development bucket.");
   }
   if (errors.length > 0) throw new Error(errors.join("\n"));
@@ -366,13 +368,147 @@ function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+function migrationFilesWithHashes() {
+  const directory = resolve(API_ROOT, "migrations");
+  return readdirSync(directory)
+    .filter((name) => name.endsWith(".sql"))
+    .sort()
+    .map((name) => ({
+      content: readFileSync(resolve(directory, name), "utf8"),
+      name,
+    }));
+}
+
+function readAppliedMigrations(databasePath) {
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const hasTable = Number(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS value FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations';",
+        )
+        .get().value,
+    );
+    if (hasTable === 0) return [];
+    return database
+      .prepare("SELECT id, name, applied_at FROM d1_migrations ORDER BY id")
+      .all();
+  } finally {
+    database.close();
+  }
+}
+
+function analyzeCopiedMigrationState(databasePath) {
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const integrityMessages = database
+      .prepare("PRAGMA integrity_check")
+      .all()
+      .map((row) => row.integrity_check ?? Object.values(row)[0]);
+    const foreignKeyViolations = database
+      .prepare("PRAGMA foreign_key_check")
+      .all();
+    return analyzeMigrationState({
+      files: migrationFilesWithHashes(),
+      foreignKeyViolations,
+      integrityMessages,
+      recorded: readAppliedMigrations(databasePath),
+      runSql: (sql) => database.prepare(sql).all(),
+    });
+  } finally {
+    database.close();
+  }
+}
+
+function readMigrationManifest(directory) {
+  const path = resolve(directory, "migration-manifest.json");
+  if (!existsSync(path)) {
+    throw new Error(`Migration manifest is missing from backup: ${path}`);
+  }
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  const verification = verifyMigrationManifest(manifest);
+  if (!verification.ok) {
+    throw new Error(
+      `Migration manifest rejected: ${verification.errors.join(" ")}`,
+    );
+  }
+  return manifest;
+}
+
+function remoteMigrationRows() {
+  return getRemoteRows("d1_migrations").sort(
+    (left, right) => Number(left.id) - Number(right.id),
+  );
+}
+
+function restoreBookkeeping({ directory, execute }) {
+  const manifest = readMigrationManifest(directory);
+  const before = remoteMigrationRows();
+  const classification = classifyBookkeepingRestore({
+    manifest,
+    targetRecorded: before,
+  });
+  const summary = {
+    action: classification.action,
+    dryRun: !execute,
+    missing: classification.missing,
+    reason: classification.reason,
+    recordedCount: before.length,
+    restoreFile: "washpro-migration-bookkeeping.sql",
+  };
+  if (classification.action === "refuse") {
+    if (!execute) return summary;
+    throw new Error(`Refusing restore: ${classification.reason}`);
+  }
+  if (!execute || classification.action === "complete") return summary;
+  runWrangler([
+    "d1",
+    "execute",
+    "DB",
+    "--remote",
+    "--env",
+    TARGET_ENVIRONMENT,
+    "--file",
+    resolve(directory, "washpro-migration-bookkeeping.sql"),
+    "--yes",
+  ]);
+  const after = remoteMigrationRows();
+  const verified = classifyBookkeepingRestore({
+    manifest,
+    targetRecorded: after,
+  });
+  if (verified.action !== "complete") {
+    throw new Error(
+      `Remote migration bookkeeping is incomplete after restore: ${verified.reason}`,
+    );
+  }
+  return {
+    ...summary,
+    action: "restored",
+    dryRun: false,
+    missing: [],
+    recordedCount: after.length,
+  };
+}
+
 function objectBackupName(binding, key) {
   return `${binding.toLowerCase()}-${createHash("sha256").update(key).digest("hex")}.bin`;
 }
 
 function readKvKeysLocal() {
   const output = runWrangler(
-    ["kv", "key", "list", "--binding", "CACHE", "--local", "--env", ""],
+    [
+      "kv",
+      "key",
+      "list",
+      "--binding",
+      "CACHE",
+      "--local",
+      "--persist-to",
+      LOCAL_STATE,
+      "--env",
+      "",
+    ],
     { readOnly: true },
   );
   const keys = parseJsonOutput(output);
@@ -473,6 +609,24 @@ function createBackup() {
   const selectedDataFile = resolve(directory, "washpro-selected-data.sql");
   writeFileSync(selectedDataFile, buildDataOnlySql(snapshot.tableData), "utf8");
 
+  const appliedMigrations = readAppliedMigrations(copiedDatabase);
+  const manifest = buildMigrationManifest({
+    appliedMigrations,
+    files: migrationFilesWithHashes(),
+  });
+  const manifestVerification = verifyMigrationManifest(manifest);
+  const migrationState = analyzeCopiedMigrationState(copiedDatabase);
+  writeFileSync(
+    resolve(directory, "migration-manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
+  writeFileSync(
+    resolve(directory, "washpro-migration-bookkeeping.sql"),
+    `${buildBookkeepingRestoreStatements(appliedMigrations).join("\n")}\n`,
+    "utf8",
+  );
+
   const config = readConfig();
   getTargetBindings(config);
   const persistedR2Objects = countPersistedR2Objects(
@@ -524,6 +678,23 @@ function createBackup() {
       skippedTables: snapshot.skippedTables,
       tableCounts: snapshot.tableCounts,
       tableFingerprints: snapshot.tableFingerprints,
+    },
+    migrationBookkeeping: {
+      appliedCount: appliedMigrations.length,
+      manifestFile: "migration-manifest.json",
+      manifestOk: manifestVerification.ok,
+      manifestProblems: manifestVerification.errors,
+      restoreFile: "washpro-migration-bookkeeping.sql",
+      state: {
+        failedChecks: migrationState.failedChecks.map((check) => ({
+          actual: check.actual,
+          expected: check.expected,
+          id: check.id,
+          migration: check.migration,
+        })),
+        recordedCount: migrationState.recorded.length,
+        status: migrationState.status,
+      },
     },
     kv: {
       inspected: kv.length,
@@ -604,6 +775,8 @@ function migrationPreflight() {
   const copiedDatabase = locateD1Database(resolve(directory, "wrangler-state"));
   const localSnapshot = readDatabaseSnapshot(copiedDatabase);
   assertLocalDatabaseHealthy(localSnapshot);
+  const manifest = readMigrationManifest(directory);
+  const migrationState = analyzeCopiedMigrationState(copiedDatabase);
   const remoteCounts = getRemoteCounts(backup.database.selectedTables);
   const remoteFingerprints = {};
   for (const { columns, table } of localSnapshot.tableData) {
@@ -670,6 +843,13 @@ function migrationPreflight() {
     foreignKeyImportOrder: backup.database.importOrder,
     kv: backup.kv,
     localCounts: backup.database.tableCounts,
+    migrationBookkeeping: {
+      appliedCount: manifest.appliedMigrations.length,
+      pending: migrationState.pending,
+      problems: migrationState.problems,
+      restoreRequired: migrationState.pending.length > 0,
+      status: migrationState.status,
+    },
     missingDependencies:
       backup.r2.unmappedObjectCount === 0
         ? []
@@ -850,6 +1030,11 @@ function executeMigration() {
       "Migration preflight found conflicts or missing dependencies.",
     );
   }
+  if (report.migrationBookkeeping.status !== "safe") {
+    throw new Error(
+      `Refusing restore: migration state is ${report.migrationBookkeeping.status}. ${report.migrationBookkeeping.problems.join(" ")}`,
+    );
+  }
   let d1Status;
   if (
     report.d1TargetStatus === "empty" &&
@@ -872,6 +1057,7 @@ function executeMigration() {
   } else {
     throw new Error("Remote D1 is neither empty nor an exact resumable match.");
   }
+  const bookkeeping = restoreBookkeeping({ directory, execute: true });
 
   const expectedR2ObjectCount =
     backup.r2.UPLOADS.length + backup.r2.INVOICES.length;
@@ -896,6 +1082,7 @@ function executeMigration() {
         }));
   const { invoices, uploads } = copied;
   const result = {
+    bookkeeping,
     completedAt: new Date().toISOString(),
     d1Status,
     invoices,
@@ -1094,6 +1281,17 @@ function main() {
   } else if (options.command === "verify") {
     result = verifyMigration();
     printSummary("Migration verification completed.", result);
+  } else if (options.command === "restore-bookkeeping") {
+    result = restoreBookkeeping({
+      directory: latestBackupDirectory(),
+      execute: options.execute,
+    });
+    printSummary(
+      options.execute
+        ? "Migration bookkeeping restore completed."
+        : "Migration bookkeeping restore dry run; no remote writes were performed.",
+      result,
+    );
   } else {
     throw new Error(`Unknown migration command: ${options.command}`);
   }

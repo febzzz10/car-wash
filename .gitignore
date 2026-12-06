@@ -21,3 +21,5 @@ apps/api/src/**/*.js
 apps/api/test/**/*.js
 apps/api/scripts/**/*.js
 apps/api/vitest.config.js
+.gstack/
+.opencode/

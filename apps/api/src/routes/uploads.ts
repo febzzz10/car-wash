@@ -1,10 +1,24 @@
 import { Hono } from "hono";
 
+import type { Permission } from "@washpro/contracts";
+
 import { ApiError } from "../http/errors";
-import { requirePermission } from "../middleware/auth";
+import {
+  assertPermission,
+  requireAdmin,
+  requirePermission,
+} from "../middleware/auth";
 import { randomToken } from "../security/encoding";
 import { auditStatement } from "../services/audit";
 import type { AppBindings } from "../types";
+
+const deletePermissions: Record<string, Permission> = {
+  BUSINESS_LOGO: "settings.manage",
+  EXPENSE_RECEIPT: "expenses.create",
+  INVOICE_PDF: "invoices.generate",
+  VEHICLE_LIVE_PHOTO: "wash_jobs.create",
+  VEHICLE_PROFILE_PHOTO: "wash_jobs.create",
+};
 
 const maxPhotoBytes = 8 * 1024 * 1024;
 const maxReceiptBytes = 15 * 1024 * 1024;
@@ -39,7 +53,9 @@ function signatureMatches(bytes: Uint8Array, mimeType: string): boolean {
 }
 
 async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", buffer));
+  const digest = new Uint8Array(
+    await globalThis.crypto.subtle.digest("SHA-256", buffer),
+  );
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -303,6 +319,7 @@ uploadRoutes.post(
 
 uploadRoutes.post(
   "/business-logo",
+  requireAdmin,
   requirePermission("settings.manage"),
   async (c) => {
     const auth = c.get("auth");
@@ -378,28 +395,32 @@ uploadRoutes.post(
   },
 );
 
-uploadRoutes.get("/photos/:id", requirePermission("customers.read"), async (c) => {
-  const auth = c.get("auth");
-  const asset = await c.env.DB.prepare(
-    `SELECT fa.object_key, fa.mime_type
+uploadRoutes.get(
+  "/photos/:id",
+  requirePermission("customers.read"),
+  async (c) => {
+    const auth = c.get("auth");
+    const asset = await c.env.DB.prepare(
+      `SELECT fa.object_key, fa.mime_type
      FROM file_assets fa
      INNER JOIN vehicle_photos vp ON vp.file_asset_id = fa.id
      WHERE vp.id = ? AND vp.organization_id = ?
        AND fa.upload_status = 'READY' AND fa.access_level = 'PRIVATE'`,
-  )
-    .bind(c.req.param("id"), auth.organizationId)
-    .first<{ mime_type: string; object_key: string }>();
-  if (asset === null)
-    throw new ApiError(404, "RESOURCE_NOT_FOUND", "Photo not found.");
-  const object = await c.env.UPLOADS.get(asset.object_key);
-  if (object === null)
-    throw new ApiError(404, "RESOURCE_NOT_FOUND", "Photo not found.");
-  return new Response(object.body, {
-    headers: {
-      "Content-Type": asset.mime_type,
-    },
-  });
-});
+    )
+      .bind(c.req.param("id"), auth.organizationId)
+      .first<{ mime_type: string; object_key: string }>();
+    if (asset === null)
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "Photo not found.");
+    const object = await c.env.UPLOADS.get(asset.object_key);
+    if (object === null)
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "Photo not found.");
+    return new Response(object.body, {
+      headers: {
+        "Content-Type": asset.mime_type,
+      },
+    });
+  },
+);
 
 uploadRoutes.delete("/:id", async (c) => {
   const auth = c.get("auth");
@@ -415,6 +436,17 @@ uploadRoutes.delete("/:id", async (c) => {
     }>();
   if (asset === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "File not found.");
+  const requiredPermission = deletePermissions[asset.asset_type];
+  if (requiredPermission === undefined) {
+    if (auth.role !== "ADMIN")
+      throw new ApiError(
+        403,
+        "AUTH_PERMISSION_DENIED",
+        "You do not have permission to perform this action.",
+      );
+  } else {
+    assertPermission(auth, requiredPermission);
+  }
   if (auth.role !== "ADMIN" && asset.uploaded_by_user_id !== auth.userId)
     throw new ApiError(
       403,

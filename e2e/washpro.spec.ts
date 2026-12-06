@@ -161,7 +161,9 @@ async function mockApplication(page: Page, user = admin): Promise<void> {
             version: 1,
           },
         ],
-        vehicleTypes: [{ code: "FOUR_WHEELER", id: "type-1", name: "Four Wheeler" }],
+        vehicleTypes: [
+          { code: "FOUR_WHEELER", id: "type-1", name: "Four Wheeler" },
+        ],
       });
     if (path.endsWith("/wash-jobs/assignable-users"))
       return fulfill(route, [
@@ -329,13 +331,14 @@ test("invalid login gives a recoverable error", async ({ page }) => {
     ),
   );
   await page.goto("/login");
-  await page.getByLabel("Username, email, or phone").fill("unknown");
+  const identifier = page.getByLabel("Email or username");
+  await expect(identifier).toHaveAttribute("type", "text");
+  await expect(identifier).toHaveAttribute("autocomplete", "username");
+  await identifier.fill("unknown");
   await page.getByLabel("Password", { exact: true }).fill("Incorrect!234");
-  await page.getByRole("button", { name: "Sign in securely" }).click();
+  await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("alert")).toContainText("incorrect");
-  await expect(page.getByLabel("Username, email, or phone")).toHaveValue(
-    "unknown",
-  );
+  await expect(identifier).toHaveValue("unknown");
 });
 
 test("complete New Wash wizard captures camera and GPS and preserves prior choices", async ({

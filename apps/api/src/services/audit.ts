@@ -31,17 +31,12 @@ export interface AuditInput {
   readonly userAgent?: string | null;
 }
 
-export function auditStatement(
-  env: Env,
-  input: AuditInput,
-): D1PreparedStatement {
-  return env.DB.prepare(
-    `INSERT INTO audit_logs (
-      id, organization_id, branch_id, user_id, action, record_type,
+const auditColumns = `id, organization_id, branch_id, user_id, action, record_type,
       record_id, severity, previous_value_json, new_value_json, reason,
-      request_id, ip_address, user_agent, device_information, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(
+      request_id, ip_address, user_agent, device_information, created_at`;
+
+function auditValues(input: AuditInput): readonly unknown[] {
+  return [
     crypto.randomUUID(),
     input.auth.organizationId,
     input.auth.branchId,
@@ -60,5 +55,25 @@ export function auditStatement(
     input.userAgent ?? null,
     input.deviceInformation ?? null,
     new Date().toISOString(),
-  );
+  ];
+}
+
+export function auditStatement(
+  env: Env,
+  input: AuditInput,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO audit_logs (${auditColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(...auditValues(input));
+}
+
+export function auditStatementIf(
+  env: Env,
+  input: AuditInput,
+  guardSql: string,
+  guardParams: readonly unknown[],
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO audit_logs (${auditColumns}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guardSql}`,
+  ).bind(...auditValues(input), ...guardParams);
 }

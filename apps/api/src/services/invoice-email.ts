@@ -49,6 +49,12 @@ interface InvoicePdfAssetRow {
   readonly object_key: string;
 }
 
+interface IdempotencyClaimRow {
+  readonly id: string;
+  readonly resource_id: string;
+  readonly state: "COMPLETED" | "FAILED" | "PROCESSING";
+}
+
 export async function sendInvoiceEmailForInvoice(
   env: Env,
   auth: AuthContext,
@@ -96,9 +102,9 @@ export async function sendInvoiceEmailForInvoice(
       i.pdf_asset_id, w.customer_id
      FROM invoices i
      INNER JOIN wash_jobs w ON w.id = i.wash_job_id
-     WHERE i.id = ? AND i.organization_id = ?`,
+     WHERE i.id = ? AND i.organization_id = ? AND i.branch_id = ?`,
   )
-    .bind(invoiceId, auth.organizationId)
+    .bind(invoiceId, auth.organizationId, auth.branchId)
     .first<InvoiceEmailRow>();
   if (invoice === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice not found.");
@@ -148,6 +154,67 @@ export async function sendInvoiceEmailForInvoice(
     totalMinor: invoice.total_minor,
     vehicleRegistration: invoice.vehicle_registration_snapshot,
   });
+  const expirySeconds = Math.max(
+    3600,
+    Number(env.INVOICE_EMAIL_IDEMPOTENCY_TTL_SECONDS) || 3600,
+  );
+  const claimNow = new Date();
+  const claimExpiresAt = new Date(
+    claimNow.getTime() + expirySeconds * 1000,
+  ).toISOString();
+  let claimId: string = crypto.randomUUID();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO idempotency_keys (id, organization_id, user_id, idempotency_key, operation_type, request_hash, response_status, resource_type, resource_id, state, expires_at, created_at) VALUES (?, ?, ?, ?, 'INVOICE_EMAIL_SEND', ?, NULL, 'INVOICE', ?, 'PROCESSING', ?, ?)",
+    )
+      .bind(
+        claimId,
+        auth.organizationId,
+        auth.userId,
+        idempotencyKey,
+        idempotencyKey,
+        invoice.id,
+        claimExpiresAt,
+        claimNow.toISOString(),
+      )
+      .run();
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("UNIQUE"))
+      throw error;
+    const existing = await env.DB.prepare(
+      "SELECT id, state, resource_id FROM idempotency_keys WHERE organization_id = ? AND operation_type = 'INVOICE_EMAIL_SEND' AND idempotency_key = ?",
+    )
+      .bind(auth.organizationId, idempotencyKey)
+      .first<IdempotencyClaimRow>();
+    if (existing === null) throw error;
+    if (existing.resource_id !== invoice.id)
+      throw new ApiError(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "This idempotency key was already used for a different invoice.",
+      );
+    if (existing.state === "COMPLETED") {
+      return { idempotentReplay: true, invoiceId: invoice.id };
+    }
+    if (existing.state === "PROCESSING")
+      throw new ApiError(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "An invoice email is already being sent for this request.",
+      );
+    const reclaimed = await env.DB.prepare(
+      "UPDATE idempotency_keys SET state = 'PROCESSING', response_status = NULL, completed_at = NULL, user_id = ?, created_at = ?, expires_at = ? WHERE id = ? AND state = 'FAILED'",
+    )
+      .bind(auth.userId, claimNow.toISOString(), claimExpiresAt, existing.id)
+      .run();
+    if (reclaimed.meta.changes === 0)
+      throw new ApiError(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "An invoice email is already being sent for this request.",
+      );
+    claimId = existing.id;
+  }
   let messageId: string;
   let sentAt: string;
   try {
@@ -163,6 +230,11 @@ export async function sendInvoiceEmailForInvoice(
     sentAt = result.sentAt;
   } catch (error) {
     if (error instanceof deps.GmailError) {
+      await env.DB.prepare(
+        "UPDATE idempotency_keys SET state = 'FAILED', completed_at = ? WHERE id = ? AND state = 'PROCESSING'",
+      )
+        .bind(new Date().toISOString(), claimId)
+        .run();
       if (error.code === "NOT_CONFIGURED")
         throw new ApiError(
           503,
@@ -189,27 +261,13 @@ export async function sendInvoiceEmailForInvoice(
     );
   }
   const now = new Date();
-  const expirySeconds = Math.max(
-    3600,
-    Number(env.INVOICE_EMAIL_IDEMPOTENCY_TTL_SECONDS) || 3600,
-  );
   const expiresAt = new Date(
     now.getTime() + expirySeconds * 1000,
   ).toISOString();
   await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO idempotency_keys (id, organization_id, user_id, idempotency_key, operation_type, request_hash, response_status, resource_type, resource_id, state, expires_at, created_at, completed_at) VALUES (?, ?, ?, ?, 'INVOICE_EMAIL_SEND', ?, 200, 'INVOICE', ?, 'COMPLETED', ?, ?, ?)",
-    ).bind(
-      crypto.randomUUID(),
-      auth.organizationId,
-      auth.userId,
-      idempotencyKey,
-      idempotencyKey,
-      invoice.id,
-      expiresAt,
-      now.toISOString(),
-      now.toISOString(),
-    ),
+      "UPDATE idempotency_keys SET state = 'COMPLETED', response_status = 200, completed_at = ?, expires_at = ? WHERE id = ? AND state = 'PROCESSING'",
+    ).bind(now.toISOString(), expiresAt, claimId),
     auditStatement(env, {
       action: "INVOICE_EMAIL_SENT",
       auth,

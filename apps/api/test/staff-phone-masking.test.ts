@@ -75,7 +75,7 @@ beforeEach(async () => {
       timestamp,
     ),
     env.DB.prepare(
-      `INSERT OR IGNORE INTO invoices (id, organization_id, branch_id, wash_job_id, invoice_number, revision_number, invoice_status, business_name_snapshot, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, subtotal_minor, discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_minor, paid_minor, balance_minor, currency_code, payment_status_snapshot, invoice_snapshot_json, coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor, created_at) VALUES (?, ?, ?, ?, 'INV-MASK-1', 0, 'ISSUED', 'Test', 'Mask Customer', '+919002005005', 'KL-01-MASK', 10000, 0, 10000, 0, 0, 10000, 0, 10000, 'INR', 'PENDING', '{}', 0, 0, 0, 0, ?)`,
+      `INSERT OR IGNORE INTO invoices (id, organization_id, branch_id, wash_job_id, invoice_number, revision_number, invoice_status, business_name_snapshot, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, subtotal_minor, discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_minor, paid_minor, balance_minor, currency_code, payment_status_snapshot, invoice_snapshot_json, coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor, created_at) VALUES (?, ?, ?, ?, 'INV-MASK-1', 0, 'ISSUED', 'Test', 'Mask Customer', '+919002005005', 'KL-01-MASK', 10000, 0, 10000, 0, 0, 10000, 0, 10000, 'INR', 'PENDING', '{"customerPhone":"+919002005005","items":[]}', 0, 0, 0, 0, ?)`,
     ).bind(INVOICE, ORG, BRANCH, JOB, timestamp),
   ]);
 });
@@ -116,7 +116,9 @@ describe("Staff phone masking", () => {
       env,
     );
     expect(staffResponse.status).toBe(200);
-    const staffBody = await staffResponse.json<{ data: readonly Record<string, unknown>[] }>();
+    const staffBody = await staffResponse.json<{
+      data: readonly Record<string, unknown>[];
+    }>();
     expect(staffBody.data[0]!.customer_phone_snapshot).toBe("90xxxxxx05");
 
     const adminResponse = await app.request(
@@ -124,7 +126,9 @@ describe("Staff phone masking", () => {
       { headers: await sessionHeaders(adminRawToken) },
       env,
     );
-    const adminBody = await adminResponse.json<{ data: readonly Record<string, unknown>[] }>();
+    const adminBody = await adminResponse.json<{
+      data: readonly Record<string, unknown>[];
+    }>();
     expect(adminBody.data[0]!.customer_phone_snapshot).toBe("9002005005");
   });
 
@@ -135,7 +139,9 @@ describe("Staff phone masking", () => {
       env,
     );
     expect(staffResponse.status).toBe(200);
-    const staffBody = await staffResponse.json<{ data: Record<string, unknown> }>();
+    const staffBody = await staffResponse.json<{
+      data: Record<string, unknown>;
+    }>();
     expect(staffBody.data.customer_phone).toBe("90xxxxxx05");
 
     const adminResponse = await app.request(
@@ -143,7 +149,9 @@ describe("Staff phone masking", () => {
       { headers: await sessionHeaders(adminRawToken) },
       env,
     );
-    const adminBody = await adminResponse.json<{ data: Record<string, unknown> }>();
+    const adminBody = await adminResponse.json<{
+      data: Record<string, unknown>;
+    }>();
     expect(adminBody.data.customer_phone).toBe("9002005005");
   });
 
@@ -161,7 +169,9 @@ describe("Staff phone masking", () => {
       };
     }>();
     expect(body.data.washJobs[0]!.customer_phone_snapshot).toBe("90xxxxxx05");
-    expect(body.data.invoices[0]!.customer_phone_snapshot).toBe("+91 90xxxxxx05");
+    expect(body.data.invoices[0]!.customer_phone_snapshot).toBe(
+      "+91 90xxxxxx05",
+    );
   });
 
   it("masks snapshots on the customer wash-jobs page for staff", async () => {
@@ -187,7 +197,9 @@ describe("Staff phone masking", () => {
     const body = await response.json<{
       data: { invoices: readonly Record<string, unknown>[] };
     }>();
-    expect(body.data.invoices[0]!.customer_phone_snapshot).toBe("+91 90xxxxxx05");
+    expect(body.data.invoices[0]!.customer_phone_snapshot).toBe(
+      "+91 90xxxxxx05",
+    );
   });
 
   it("masks the invoice list and detail phone snapshot for staff", async () => {
@@ -197,8 +209,14 @@ describe("Staff phone masking", () => {
       env,
     );
     expect(detailResponse.status).toBe(200);
-    const detailBody = await detailResponse.json<{ data: Record<string, unknown> }>();
+    const detailBody = await detailResponse.json<{
+      data: Record<string, unknown>;
+    }>();
     expect(detailBody.data.customer_phone_snapshot).toBe("+91 90xxxxxx05");
+    const detailSnapshot = JSON.parse(
+      String(detailBody.data.invoice_snapshot_json),
+    ) as { customerPhone: string };
+    expect(detailSnapshot.customerPhone).toBe("+91 90xxxxxx05");
 
     const listResponse = await app.request(
       "/api/v1/invoices?limit=15",
@@ -231,6 +249,10 @@ describe("Staff phone masking", () => {
     expect(response.status).toBe(200);
     const body = await response.json<{ data: Record<string, unknown> }>();
     expect(body.data.customer_phone_snapshot).toBe("+919002005005");
+    const snapshot = JSON.parse(String(body.data.invoice_snapshot_json)) as {
+      customerPhone: string;
+    };
+    expect(snapshot.customerPhone).toBe("+919002005005");
   });
 });
 
@@ -245,7 +267,11 @@ describe("Staff customer edit — phone must never be corrupted", () => {
   }> {
     const response = await app.request(
       `/api/v1/customers/${CUSTOMER}`,
-      { headers: await sessionHeaders(name === "staff" ? staffRawToken : adminRawToken) },
+      {
+        headers: await sessionHeaders(
+          name === "staff" ? staffRawToken : adminRawToken,
+        ),
+      },
       env,
     );
     expect(response.status).toBe(200);

@@ -1,3 +1,4 @@
+import type { Permission } from "@washpro/contracts";
 import {
   formatMinorForCsv,
   REPORT_COLUMNS,
@@ -12,6 +13,34 @@ import { auditStatement } from "../services/audit";
 import { buildReportPdf } from "../services/report-pdf";
 import { loadSettings, stringSetting } from "../services/settings";
 import type { AppBindings } from "../types";
+
+type ReportKey = (typeof REPORT_KEYS)[number];
+
+function reportPermission(report: ReportKey): Permission {
+  return report === "profit" || report === "expenses"
+    ? "reports.profit"
+    : report === "staff"
+      ? "reports.staff"
+      : "reports.revenue";
+}
+
+function assertReportAccess(
+  auth: {
+    readonly permissions: readonly Permission[];
+    readonly role: string;
+  },
+  report: ReportKey,
+): void {
+  if (
+    auth.role !== "ADMIN" &&
+    !auth.permissions.includes(reportPermission(report))
+  )
+    throw new ApiError(
+      403,
+      "AUTH_PERMISSION_DENIED",
+      "You do not have permission to perform this action.",
+    );
+}
 
 const dateSchema = z.iso.date();
 const exportSchema = z.object({
@@ -224,7 +253,6 @@ dashboardRoutes.get("/activity", async (c) => {
 });
 
 export const reportRoutes = new Hono<AppBindings>();
-reportRoutes.use("*", requireAdmin);
 
 for (const report of [
   "revenue",
@@ -241,13 +269,7 @@ for (const report of [
 ] as const) {
   reportRoutes.get(
     `/${report}`,
-    requirePermission(
-      report === "profit" || report === "expenses"
-        ? "reports.profit"
-        : report === "staff"
-          ? "reports.staff"
-          : "reports.revenue",
-    ),
+    requirePermission(reportPermission(report)),
     async (c) => {
       const auth = c.get("auth");
       const { from, to } = range(c);
@@ -287,71 +309,68 @@ for (const report of [
   );
 }
 
-reportRoutes.post(
-  "/export",
-  requirePermission("reports.revenue"),
-  async (c) => {
-    const parsed = exportSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success)
-      throw new ApiError(
-        422,
-        "VALIDATION_ERROR",
-        "Check the report export options.",
-      );
-    if (parsed.data.from > parsed.data.to)
-      throw new ApiError(
-        422,
-        "VALIDATION_ERROR",
-        "The start date must be before the end date.",
-      );
-    const auth = c.get("auth");
-    const rows =
-      parsed.data.report === "profit"
-        ? [await profitSummaryRow(c.env, auth, parsed.data.from, parsed.data.to)]
-        : await reportRows(
-            c.env,
-            auth.organizationId,
-            auth.branchId,
-            parsed.data.report,
-            parsed.data.from,
-            parsed.data.to,
-          );
-    await auditStatement(c.env, {
-      action: "REPORT_EXPORTED",
-      auth,
-      next: parsed.data,
-      recordType: "REPORT",
-      requestId: c.get("requestId"),
-      severity: "WARNING",
-    }).run();
-    if (parsed.data.format === "PDF") {
-      const settings = await loadSettings(
-        c.env,
-        auth.organizationId,
-        auth.branchId,
-      );
-      const pdf = await buildReportPdf({
-        columns: REPORT_COLUMNS[parsed.data.report] ?? [],
-        currency: stringSetting(settings, "business.currency", "INR"),
-        from: parsed.data.from,
-        report: parsed.data.report,
-        rows,
-        to: parsed.data.to,
-      });
-      c.header(
-        "content-disposition",
-        `attachment; filename="washpro-${parsed.data.report}-${parsed.data.from}-${parsed.data.to}.pdf"`,
-      );
-      return c.body(pdf.buffer as ArrayBuffer, 200, {
-        "content-type": "application/pdf",
-      });
-    }
+reportRoutes.post("/export", async (c) => {
+  const parsed = exportSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success)
+    throw new ApiError(
+      422,
+      "VALIDATION_ERROR",
+      "Check the report export options.",
+    );
+  if (parsed.data.from > parsed.data.to)
+    throw new ApiError(
+      422,
+      "VALIDATION_ERROR",
+      "The start date must be before the end date.",
+    );
+  const auth = c.get("auth");
+  assertReportAccess(auth, parsed.data.report);
+  const rows =
+    parsed.data.report === "profit"
+      ? [await profitSummaryRow(c.env, auth, parsed.data.from, parsed.data.to)]
+      : await reportRows(
+          c.env,
+          auth.organizationId,
+          auth.branchId,
+          parsed.data.report,
+          parsed.data.from,
+          parsed.data.to,
+        );
+  await auditStatement(c.env, {
+    action: "REPORT_EXPORTED",
+    auth,
+    next: parsed.data,
+    recordType: "REPORT",
+    requestId: c.get("requestId"),
+    severity: "WARNING",
+  }).run();
+  if (parsed.data.format === "PDF") {
+    const settings = await loadSettings(
+      c.env,
+      auth.organizationId,
+      auth.branchId,
+    );
+    const pdf = await buildReportPdf({
+      columns: REPORT_COLUMNS[parsed.data.report] ?? [],
+      currency: stringSetting(settings, "business.currency", "INR"),
+      from: parsed.data.from,
+      report: parsed.data.report,
+      rows,
+      to: parsed.data.to,
+    });
     c.header(
       "content-disposition",
-      `attachment; filename="washpro-${parsed.data.report}-${parsed.data.from}-${parsed.data.to}.csv"`,
+      `attachment; filename="washpro-${parsed.data.report}-${parsed.data.from}-${parsed.data.to}.pdf"`,
     );
-    return c.body(csv(rows, parsed.data.report), 200, {
-      "content-type": "text/csv; charset=utf-8",
+    return c.body(pdf.buffer as ArrayBuffer, 200, {
+      "content-type": "application/pdf",
     });
-  },
-);
+  }
+  c.header(
+    "content-disposition",
+    `attachment; filename="washpro-${parsed.data.report}-${parsed.data.from}-${parsed.data.to}.csv"`,
+  );
+  return c.body(csv(rows, parsed.data.report), 200, {
+    "content-type": "text/csv; charset=utf-8",
+  });
+});

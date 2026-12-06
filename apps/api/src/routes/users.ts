@@ -10,7 +10,7 @@ import { z } from "zod";
 import { ApiError } from "../http/errors";
 import { requireAdmin, requirePermission } from "../middleware/auth";
 import { hashPassword, passwordPolicyError } from "../security/passwords";
-import { auditStatement } from "../services/audit";
+import { auditStatement, auditStatementIf } from "../services/audit";
 import type { AppBindings } from "../types";
 
 const permissionSchema = z.enum(PERMISSIONS);
@@ -21,7 +21,10 @@ const createUserSchema = z.object({
     .trim()
     .min(1)
     .max(20)
-    .regex(/^[A-Za-z0-9._-]+$/u, "Employee code can only contain letters, numbers, hyphens, underscores, and dots.")
+    .regex(
+      /^[A-Za-z0-9._-]+$/u,
+      "Employee code can only contain letters, numbers, hyphens, underscores, and dots.",
+    )
     .optional(),
   fullName: z.string().trim().min(2).max(120),
   permissions: z.array(permissionSchema).max(PERMISSIONS.length).default([]),
@@ -77,15 +80,15 @@ async function assertNotLastAdmin(
 export const userRoutes = new Hono<AppBindings>();
 userRoutes.use("*", requireAdmin, requirePermission("users.manage"));
 
-  userRoutes.get("/", async (c) => {
-    const auth = c.get("auth");
-    const result = await c.env.DB.prepare(
-      "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE organization_id = ? ORDER BY CASE role WHEN 'ADMIN' THEN 0 ELSE 1 END, full_name",
-    )
-      .bind(auth.organizationId)
-      .all();
-    return c.json({ data: result.results, success: true });
-  });
+userRoutes.get("/", async (c) => {
+  const auth = c.get("auth");
+  const result = await c.env.DB.prepare(
+    "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE organization_id = ? ORDER BY CASE role WHEN 'ADMIN' THEN 0 ELSE 1 END, full_name",
+  )
+    .bind(auth.organizationId)
+    .all();
+  return c.json({ data: result.results, success: true });
+});
 
 userRoutes.post("/", async (c) => {
   const parsed = createUserSchema.safeParse(
@@ -317,41 +320,60 @@ for (const [path, status, action] of [
     if (status === "DISABLED")
       await assertNotLastAdmin(c.env, auth.organizationId, c.req.param("id"));
     const now = new Date().toISOString();
-    const result = await c.env.DB.prepare(
-      "UPDATE users SET status = ?, disabled_at = ?, disabled_by_user_id = ?, disabled_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?",
-    )
-      .bind(
+    const userId = c.req.param("id");
+    const nextVersion = parsed.data.version + 1;
+    const statements = [
+      c.env.DB.prepare(
+        "UPDATE users SET status = ?, disabled_at = ?, disabled_by_user_id = ?, disabled_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?",
+      ).bind(
         status,
         status === "DISABLED" ? now : null,
         status === "DISABLED" ? auth.userId : null,
         status === "DISABLED" ? reason : null,
         now,
-        c.req.param("id"),
+        userId,
         auth.organizationId,
         parsed.data.version,
-      )
-      .run();
-    if (result.meta.changes === 0)
+      ),
+    ];
+    if (status === "DISABLED") {
+      statements.push(
+        c.env.DB.prepare(
+          "UPDATE user_sessions SET status = 'REVOKED', revoked_at = ?, revoked_reason = 'ACCOUNT_DISABLED' WHERE user_id = ? AND organization_id = ? AND status = 'ACTIVE' AND EXISTS (SELECT 1 FROM users WHERE id = ? AND organization_id = ? AND status = ? AND version = ?)",
+        ).bind(
+          now,
+          userId,
+          auth.organizationId,
+          userId,
+          auth.organizationId,
+          status,
+          nextVersion,
+        ),
+      );
+    }
+    statements.push(
+      auditStatementIf(
+        c.env,
+        {
+          action,
+          auth,
+          reason,
+          recordId: userId,
+          recordType: "USER",
+          requestId: c.get("requestId"),
+          severity: "CRITICAL",
+        },
+        "EXISTS (SELECT 1 FROM users WHERE id = ? AND organization_id = ? AND status = ? AND version = ?)",
+        [userId, auth.organizationId, status, nextVersion],
+      ),
+    );
+    const results = await c.env.DB.batch(statements);
+    if ((results.at(-1)?.meta.changes ?? 0) === 0)
       throw new ApiError(
         409,
         "RESOURCE_CONFLICT",
         "The account could not be updated.",
       );
-    if (status === "DISABLED")
-      await c.env.DB.prepare(
-        "UPDATE user_sessions SET status = 'REVOKED', revoked_at = ?, revoked_reason = 'ACCOUNT_DISABLED' WHERE user_id = ? AND organization_id = ? AND status = 'ACTIVE'",
-      )
-        .bind(now, c.req.param("id"), auth.organizationId)
-        .run();
-    await auditStatement(c.env, {
-      action,
-      auth,
-      reason,
-      recordId: c.req.param("id"),
-      recordType: "USER",
-      requestId: c.get("requestId"),
-      severity: "CRITICAL",
-    }).run();
     return c.json({ data: { status }, success: true });
   });
 }

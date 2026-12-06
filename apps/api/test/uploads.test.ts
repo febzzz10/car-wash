@@ -5,10 +5,22 @@ import { app } from "../src/app";
 import { createCsrfToken, hashSessionToken } from "../src/security/tokens";
 
 const rawToken = "upload-test-session-token";
+const noPermitToken = "upload-nopermit-session-token";
+const photoStaffToken = "upload-photo-staff-session-token";
+const managerToken = "upload-manager-session-token";
 const timestamp = "2026-07-23T12:00:00.000Z";
 
 beforeEach(async () => {
   const tokenHash = await hashSessionToken(rawToken, env.SESSION_PEPPER);
+  const noPermitHash = await hashSessionToken(
+    noPermitToken,
+    env.SESSION_PEPPER,
+  );
+  const photoStaffHash = await hashSessionToken(
+    photoStaffToken,
+    env.SESSION_PEPPER,
+  );
+  const managerHash = await hashSessionToken(managerToken, env.SESSION_PEPPER);
   await env.DB.batch([
     env.DB.prepare(
       "INSERT OR IGNORE INTO organizations (id, display_name, created_at, updated_at) VALUES ('org-upload', 'Upload Test', ?, ?)",
@@ -20,17 +32,59 @@ beforeEach(async () => {
       "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, created_at, updated_at) VALUES ('user-upload', 'org-upload', 'branch-upload', 'Upload User', 'upload', 'upload', 'unused', 'ADMIN', 'ACTIVE', ?, ?)",
     ).bind(timestamp, timestamp),
     env.DB.prepare(
+      "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, permissions_json, created_at, updated_at) VALUES ('user-upload-nopermit', 'org-upload', 'branch-upload', 'No Permit', 'upload-nopermit', 'upload-nopermit', 'unused', 'STAFF', 'ACTIVE', '[]', ?, ?)",
+    ).bind(timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, permissions_json, created_at, updated_at) VALUES ('user-upload-photo', 'org-upload', 'branch-upload', 'Photo Staff', 'upload-photo', 'upload-photo', 'unused', 'STAFF', 'ACTIVE', '[\"wash_jobs.create\"]', ?, ?)",
+    ).bind(timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, permissions_json, created_at, updated_at) VALUES ('user-upload-manager', 'org-upload', 'branch-upload', 'Settings Manager', 'upload-manager', 'upload-manager', 'unused', 'STAFF', 'ACTIVE', '[\"settings.manage\"]', ?, ?)",
+    ).bind(timestamp, timestamp),
+    env.DB.prepare(
       "INSERT OR IGNORE INTO user_sessions (id, organization_id, user_id, token_hash, status, created_at, last_seen_at, expires_at) VALUES ('session-upload', 'org-upload', 'user-upload', ?, 'ACTIVE', ?, ?, '2099-01-01T00:00:00.000Z')",
     ).bind(tokenHash, timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO user_sessions (id, organization_id, user_id, token_hash, status, created_at, last_seen_at, expires_at) VALUES ('session-upload-nopermit', 'org-upload', 'user-upload-nopermit', ?, 'ACTIVE', ?, ?, '2099-01-01T00:00:00.000Z')",
+    ).bind(noPermitHash, timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO user_sessions (id, organization_id, user_id, token_hash, status, created_at, last_seen_at, expires_at) VALUES ('session-upload-photo', 'org-upload', 'user-upload-photo', ?, 'ACTIVE', ?, ?, '2099-01-01T00:00:00.000Z')",
+    ).bind(photoStaffHash, timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO user_sessions (id, organization_id, user_id, token_hash, status, created_at, last_seen_at, expires_at) VALUES ('session-upload-manager', 'org-upload', 'user-upload-manager', ?, 'ACTIVE', ?, ?, '2099-01-01T00:00:00.000Z')",
+    ).bind(managerHash, timestamp, timestamp),
   ]);
 });
 
 async function mutationHeaders(): Promise<Record<string, string>> {
+  return headersFor(rawToken);
+}
+
+async function headersFor(token: string): Promise<Record<string, string>> {
   return {
-    cookie: `__Host-washpro_session=${rawToken}`,
+    cookie: `__Host-washpro_session=${token}`,
     origin: "https://washpro.test",
-    "x-csrf-token": await createCsrfToken(rawToken, env.CSRF_SECRET),
+    "x-csrf-token": await createCsrfToken(token, env.CSRF_SECRET),
   };
+}
+
+async function insertAsset(input: {
+  readonly id: string;
+  readonly objectKey: string;
+  readonly ownerId: string;
+  readonly type: string;
+}): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO file_assets (id, organization_id, branch_id, bucket_name, object_key, original_filename, mime_type, size_bytes, asset_type, access_level, upload_status, uploaded_by_user_id, created_at, ready_at) VALUES (?, 'org-upload', 'branch-upload', 'UPLOADS', ?, 'file.jpg', 'image/jpeg', 4, ?, 'PRIVATE', 'READY', ?, ?, ?)",
+  )
+    .bind(
+      input.id,
+      input.objectKey,
+      input.type,
+      input.ownerId,
+      timestamp,
+      timestamp,
+    )
+    .run();
 }
 
 describe("private live-photo uploads", () => {
@@ -131,5 +185,68 @@ describe("private live-photo uploads", () => {
       env,
     );
     expect(directAccess.status).toBe(404);
+  });
+});
+
+describe("upload authorization", () => {
+  it("requires the owning upload permission before deleting an unlinked asset", async () => {
+    await insertAsset({
+      id: "asset-delete-nopermit",
+      objectKey: "org-upload/branch-upload/vehicle-photos/2026/no-permit.jpg",
+      ownerId: "user-upload-nopermit",
+      type: "VEHICLE_LIVE_PHOTO",
+    });
+
+    const denied = await app.request(
+      "/api/v1/uploads/asset-delete-nopermit",
+      { headers: await headersFor(noPermitToken), method: "DELETE" },
+      env,
+    );
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({
+      error: { code: "AUTH_PERMISSION_DENIED" },
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT upload_status FROM file_assets WHERE id = 'asset-delete-nopermit'",
+      ).first("upload_status"),
+    ).toBe("READY");
+
+    await insertAsset({
+      id: "asset-delete-photo",
+      objectKey: "org-upload/branch-upload/vehicle-photos/2026/photo.jpg",
+      ownerId: "user-upload-photo",
+      type: "VEHICLE_LIVE_PHOTO",
+    });
+    const allowed = await app.request(
+      "/api/v1/uploads/asset-delete-photo",
+      { headers: await headersFor(photoStaffToken), method: "DELETE" },
+      env,
+    );
+    expect(allowed.status).toBe(204);
+    expect(
+      await env.DB.prepare(
+        "SELECT upload_status FROM file_assets WHERE id = 'asset-delete-photo'",
+      ).first("upload_status"),
+    ).toBe("DELETED");
+  });
+
+  it("keeps business logo uploads restricted to administrators", async () => {
+    const form = new FormData();
+    form.set(
+      "file",
+      new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "logo.png", {
+        type: "image/png",
+      }),
+    );
+    const response = await app.request(
+      "/api/v1/uploads/business-logo",
+      { body: form, headers: await headersFor(managerToken), method: "POST" },
+      env,
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: "AUTH_PERMISSION_DENIED" },
+    });
   });
 });

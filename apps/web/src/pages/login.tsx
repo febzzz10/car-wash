@@ -79,11 +79,11 @@ export default function LoginPage() {
             <div className="input-with-icon">
               <LockKeyhole size={18} />
               <input
-                autoComplete="email"
+                autoComplete="username"
                 onChange={(event) => setIdentifier(event.target.value)}
                 required
                 spellCheck={false}
-                type="email"
+                type="text"
                 value={identifier}
               />
             </div>

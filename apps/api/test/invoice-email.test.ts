@@ -96,6 +96,9 @@ beforeEach(async () => {
       "INSERT OR IGNORE INTO branches (id, organization_id, code, name, address_line_1, city, state, phone, whatsapp_number, email, created_at, updated_at) VALUES ('branch-email', 'org-email', 'MAIN', 'Main', '1 Water Road', 'Kochi', 'Kerala', '+919999999999', '+919999999999', 'hello@washpro.test', ?, ?)",
     ).bind(timestamp, timestamp),
     env.DB.prepare(
+      "INSERT OR IGNORE INTO branches (id, organization_id, code, name, address_line_1, city, state, phone, whatsapp_number, email, created_at, updated_at) VALUES ('branch-email-second', 'org-email', 'SECOND', 'Second', '3 Water Road', 'Kochi', 'Kerala', '+919999999997', '+919999999997', 'second@washpro.test', ?, ?)",
+    ).bind(timestamp, timestamp),
+    env.DB.prepare(
       "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, permissions_json, created_at, updated_at) VALUES ('admin-email', 'org-email', 'branch-email', 'Email Admin', 'email-admin', 'email-admin', 'unused', 'ADMIN', 'ACTIVE', '[]', ?, ?)",
     ).bind(timestamp, timestamp),
     env.DB.prepare(
@@ -583,11 +586,152 @@ describe("sendInvoiceEmailForInvoice (send-email operation)", () => {
     ).toBe(0);
     expect(
       await env.DB.prepare(
-        "SELECT COUNT(*) AS count FROM idempotency_keys WHERE operation_type = 'INVOICE_EMAIL_SEND' AND resource_id = ?",
+        "SELECT COUNT(*) AS count FROM idempotency_keys WHERE operation_type = 'INVOICE_EMAIL_SEND' AND resource_id = ? AND state = 'FAILED'",
       )
         .bind(invoiceId)
         .first("count"),
-    ).toBe(0);
+    ).toBe(1);
+  });
+
+  it("retries a definitively failed send when the same idempotency key is reused", async () => {
+    const { jobId } = await createCustomerJob(
+      "customer-email-retry",
+      "meera@example.com",
+    );
+    const invoiceId = await generateInvoice(jobId, "email-key-retry-gen-01");
+    const { deps, send } = makeDeps();
+    send.mockRejectedValueOnce(new GmailError("AUTH_FAILED", "auth failed"));
+
+    await expect(
+      sendInvoiceEmailForInvoice(
+        env,
+        auth,
+        invoiceId,
+        "email-key-retry-send-01",
+        requestId,
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: "EMAIL_SEND_FAILED", status: 502 });
+
+    const result = await sendInvoiceEmailForInvoice(
+      env,
+      auth,
+      invoiceId,
+      "email-key-retry-send-01",
+      requestId,
+      deps,
+    );
+    expect(result).toMatchObject({ invoiceId });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(
+      await env.DB.prepare(
+        "SELECT state FROM idempotency_keys WHERE idempotency_key = ?",
+      )
+        .bind("email-key-retry-send-01")
+        .first("state"),
+    ).toBe("COMPLETED");
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'INVOICE_EMAIL_SENT' AND record_id = ?",
+      )
+        .bind(invoiceId)
+        .first("count"),
+    ).toBe(1);
+  });
+
+  it("blocks a concurrent duplicate send while the first is in progress", async () => {
+    const { jobId } = await createCustomerJob(
+      "customer-email-concurrent",
+      "meera@example.com",
+    );
+    const invoiceId = await generateInvoice(
+      jobId,
+      "email-key-concurrent-gen-01",
+    );
+    const { deps, send } = makeDeps();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    send.mockImplementation(async () => {
+      await gate;
+      return { messageId: "msg-test-concurrent", sentAt: timestamp };
+    });
+
+    const first = sendInvoiceEmailForInvoice(
+      env,
+      auth,
+      invoiceId,
+      "email-key-concurrent-send-01",
+      requestId,
+      deps,
+    );
+    await vi.waitFor(async () => {
+      const state = await env.DB.prepare(
+        "SELECT state FROM idempotency_keys WHERE idempotency_key = ?",
+      )
+        .bind("email-key-concurrent-send-01")
+        .first("state");
+      expect(state).toBe("PROCESSING");
+    });
+
+    await expect(
+      sendInvoiceEmailForInvoice(
+        env,
+        auth,
+        invoiceId,
+        "email-key-concurrent-send-01",
+        requestId,
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT", status: 409 });
+
+    release();
+    await expect(first).resolves.toMatchObject({ invoiceId });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves an ambiguous failed send in PROCESSING so it is not retried automatically", async () => {
+    const { jobId } = await createCustomerJob(
+      "customer-email-ambiguous",
+      "meera@example.com",
+    );
+    const invoiceId = await generateInvoice(
+      jobId,
+      "email-key-ambiguous-gen-01",
+    );
+    const { deps, send } = makeDeps();
+    send.mockRejectedValueOnce(new Error("upstream connection reset"));
+
+    await expect(
+      sendInvoiceEmailForInvoice(
+        env,
+        auth,
+        invoiceId,
+        "email-key-ambiguous-send-01",
+        requestId,
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: "EMAIL_SEND_FAILED", status: 502 });
+    expect(
+      await env.DB.prepare(
+        "SELECT state FROM idempotency_keys WHERE idempotency_key = ?",
+      )
+        .bind("email-key-ambiguous-send-01")
+        .first("state"),
+    ).toBe("PROCESSING");
+
+    await expect(
+      sendInvoiceEmailForInvoice(
+        env,
+        auth,
+        invoiceId,
+        "email-key-ambiguous-send-01",
+        requestId,
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT", status: 409 });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("maps Gmail NOT_CONFIGURED to 503 EMAIL_NOT_CONFIGURED", async () => {
@@ -815,6 +959,76 @@ describe("POST /api/v1/invoices/:id/send-email (route wiring)", () => {
     expect(await response.json()).toMatchObject({
       error: { code: "RESOURCE_NOT_FOUND" },
     });
+  });
+
+  it("returns 404 for an invoice outside the caller's branch", async () => {
+    const { jobId } = await createCustomerJob(
+      "customer-email-crossbranch",
+      "meera@example.com",
+    );
+    const invoiceId = await generateInvoice(
+      jobId,
+      "email-key-crossbranch-gen-01",
+    );
+    await env.DB.prepare(
+      "UPDATE users SET default_branch_id = 'branch-email-second' WHERE id = 'admin-email'",
+    ).run();
+    try {
+      const detail = await app.request(
+        `/api/v1/invoices/${invoiceId}`,
+        { headers: { cookie: `__Host-washpro_session=${rawToken}` } },
+        env,
+      );
+      expect(detail.status).toBe(404);
+
+      const generation = await app.request(
+        `/api/v1/wash-jobs/${jobId}/invoice`,
+        {
+          body: JSON.stringify({
+            idempotencyKey: "email-key-crossbranch-regen-01",
+          }),
+          headers: await headers(),
+          method: "POST",
+        },
+        env,
+      );
+      expect(generation.status).toBe(404);
+
+      const pdf = await app.request(
+        `/api/v1/invoices/${invoiceId}/pdf`,
+        { headers: { cookie: `__Host-washpro_session=${rawToken}` } },
+        env,
+      );
+      expect(pdf.status).toBe(404);
+
+      const list = await app.request(
+        "/api/v1/invoices?limit=10",
+        { headers: { cookie: `__Host-washpro_session=${rawToken}` } },
+        env,
+      );
+      expect(list.status).toBe(200);
+      const listBody = await list.json<{
+        data: { invoices: readonly unknown[] };
+      }>();
+      expect(listBody.data.invoices).toEqual([]);
+
+      const { deps, send } = makeDeps();
+      await expect(
+        sendInvoiceEmailForInvoice(
+          env,
+          { ...auth, branchId: "branch-email-second" },
+          invoiceId,
+          "email-key-crossbranch-send-01",
+          requestId,
+          deps,
+        ),
+      ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND", status: 404 });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      await env.DB.prepare(
+        "UPDATE users SET default_branch_id = 'branch-email' WHERE id = 'admin-email'",
+      ).run();
+    }
   });
 
   it("returns 401 without a session", async () => {

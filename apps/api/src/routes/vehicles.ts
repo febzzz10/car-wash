@@ -1,11 +1,15 @@
 import { vehicleInputSchema, vehicleTypeCodeSchema } from "@washpro/contracts";
-import { normalizeRegistration, normalizeVehicleMake, normalizeVehicleModel } from "@washpro/domain";
+import {
+  normalizeRegistration,
+  normalizeVehicleMake,
+  normalizeVehicleModel,
+} from "@washpro/domain";
 import { Hono } from "hono";
 import { z } from "zod";
 
 import { ApiError } from "../http/errors";
 import { requireAdmin, requirePermission } from "../middleware/auth";
-import { auditStatement } from "../services/audit";
+import { auditStatement, auditStatementIf } from "../services/audit";
 import {
   buildListCursor,
   parseListCursor,
@@ -21,15 +25,24 @@ const vehicleTypeCodeOptional = z.object({
   vehicleTypeCode: vehicleTypeCodeSchema.optional(),
 });
 
-const vehiclePatchSchema = vehicleInputSchema.partial().extend({
-  colour: z.string().trim().max(40).nullable().optional(),
-  fuelType: z.string().trim().max(40).nullable().optional(),
-  make: z.string().trim().max(80).nullable().optional(),
-  manufacturingYear: z.number().int().min(1900).max(2200).nullable().optional(),
-  model: z.string().trim().max(80).nullable().optional(),
-  notes: z.string().trim().max(2_000).nullable().optional(),
-  version: z.number().int().positive(),
-}).and(vehicleTypeCodeOptional);
+const vehiclePatchSchema = vehicleInputSchema
+  .partial()
+  .extend({
+    colour: z.string().trim().max(40).nullable().optional(),
+    fuelType: z.string().trim().max(40).nullable().optional(),
+    make: z.string().trim().max(80).nullable().optional(),
+    manufacturingYear: z
+      .number()
+      .int()
+      .min(1900)
+      .max(2200)
+      .nullable()
+      .optional(),
+    model: z.string().trim().max(80).nullable().optional(),
+    notes: z.string().trim().max(2_000).nullable().optional(),
+    version: z.number().int().positive(),
+  })
+  .and(vehicleTypeCodeOptional);
 const statusSchema = z.object({
   reason: z.string().trim().min(3).max(500),
   version: z.number().int().positive(),
@@ -161,11 +174,7 @@ vehicleRoutes.post("/", requirePermission("vehicles.create"), async (c) => {
     .bind(parsed.data.customerId, auth.organizationId)
     .first<{ id: string }>();
   if (customer === null) {
-    throw new ApiError(
-      422,
-      "VALIDATION_ERROR",
-      "Select an active customer.",
-    );
+    throw new ApiError(422, "VALIDATION_ERROR", "Select an active customer.");
   }
   let registration: ReturnType<typeof normalizeRegistration>;
   try {
@@ -187,15 +196,17 @@ vehicleRoutes.post("/", requirePermission("vehicles.create"), async (c) => {
     vehicleTypeCode: parsed.data.vehicleTypeCode,
     vehicleTypeId,
   };
-  const modelNormalized:
-    | { readonly name: string; readonly normalizedName: string }
-    | null =
+  const modelNormalized: {
+    readonly name: string;
+    readonly normalizedName: string;
+  } | null =
     parsed.data.model !== undefined && parsed.data.model !== null
       ? normalizeVehicleModel(parsed.data.model)
       : null;
-  const makeNormalized:
-    | { readonly name: string; readonly normalizedName: string }
-    | null =
+  const makeNormalized: {
+    readonly name: string;
+    readonly normalizedName: string;
+  } | null =
     parsed.data.make !== undefined && parsed.data.make !== null
       ? normalizeVehicleMake(parsed.data.make)
       : null;
@@ -330,28 +341,39 @@ vehicleRoutes.patch("/:id", requirePermission("vehicles.update"), async (c) => {
       .bind(auth.organizationId, parsed.data.vehicleTypeCode)
       .first<{ id: string }>();
     if (vt === null)
-      throw new ApiError(422, "VALIDATION_ERROR", "Select an active vehicle type.");
+      throw new ApiError(
+        422,
+        "VALIDATION_ERROR",
+        "Select an active vehicle type.",
+      );
     vehicleTypeId = vt.id;
   }
   const registration =
     parsed.data.registrationNumber === undefined
       ? undefined
       : normalizeRegistration(parsed.data.registrationNumber);
-  const modelNormalized:
-    | { readonly name: string; readonly normalizedName: string }
-    | null =
+  const modelNormalized: {
+    readonly name: string;
+    readonly normalizedName: string;
+  } | null =
     parsed.data.model !== undefined && parsed.data.model !== null
       ? normalizeVehicleModel(parsed.data.model)
       : null;
-  const makeNormalized:
-    | { readonly name: string; readonly normalizedName: string }
-    | null =
+  const makeNormalized: {
+    readonly name: string;
+    readonly normalizedName: string;
+  } | null =
     parsed.data.make !== undefined && parsed.data.make !== null
       ? normalizeVehicleMake(parsed.data.make)
       : null;
   const now = new Date().toISOString();
-  try {
-    const result = await c.env.DB.prepare(
+  const vehicleId = c.req.param("id");
+  const nextVersion = parsed.data.version + 1;
+  const guardSql =
+    "EXISTS (SELECT 1 FROM vehicles WHERE id = ? AND organization_id = ? AND version = ?)";
+  const guardParams = [vehicleId, auth.organizationId, nextVersion];
+  const statements = [
+    c.env.DB.prepare(
       `UPDATE vehicles SET
         customer_id = COALESCE(?, customer_id), vehicle_type_id = COALESCE(?, vehicle_type_id),
         registration_number = COALESCE(?, registration_number),
@@ -364,71 +386,95 @@ vehicleRoutes.patch("/:id", requirePermission("vehicles.update"), async (c) => {
         notes = CASE WHEN ? = 1 THEN ? ELSE notes END,
         updated_by_user_id = ?, updated_at = ?, version = version + 1
        WHERE id = ? AND organization_id = ? AND version = ?`,
-    )
-      .bind(
-        parsed.data.customerId ?? null,
-        vehicleTypeId,
-        registration?.display ?? null,
-        registration?.search ?? null,
-        parsed.data.make === undefined ? 0 : 1,
-        makeNormalized === null ? null : makeNormalized.name,
-        parsed.data.model === undefined ? 0 : 1,
-        modelNormalized === null ? null : modelNormalized.name,
-        parsed.data.manufacturingYear === undefined ? 0 : 1,
-        parsed.data.manufacturingYear ?? null,
-        parsed.data.colour === undefined ? 0 : 1,
-        parsed.data.colour ?? null,
-        parsed.data.fuelType === undefined ? 0 : 1,
-        parsed.data.fuelType ?? null,
-        parsed.data.notes === undefined ? 0 : 1,
-        parsed.data.notes ?? null,
-        auth.userId,
-        now,
-        c.req.param("id"),
+    ).bind(
+      parsed.data.customerId ?? null,
+      vehicleTypeId,
+      registration?.display ?? null,
+      registration?.search ?? null,
+      parsed.data.make === undefined ? 0 : 1,
+      makeNormalized === null ? null : makeNormalized.name,
+      parsed.data.model === undefined ? 0 : 1,
+      modelNormalized === null ? null : modelNormalized.name,
+      parsed.data.manufacturingYear === undefined ? 0 : 1,
+      parsed.data.manufacturingYear ?? null,
+      parsed.data.colour === undefined ? 0 : 1,
+      parsed.data.colour ?? null,
+      parsed.data.fuelType === undefined ? 0 : 1,
+      parsed.data.fuelType ?? null,
+      parsed.data.notes === undefined ? 0 : 1,
+      parsed.data.notes ?? null,
+      auth.userId,
+      now,
+      vehicleId,
+      auth.organizationId,
+      parsed.data.version,
+    ),
+  ];
+  if (modelNormalized !== null) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO vehicle_models (id, organization_id, name, normalized_name, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE ${guardSql}
+         ON CONFLICT (organization_id, normalized_name)
+         DO UPDATE SET updated_at = excluded.updated_at`,
+      ).bind(
+        crypto.randomUUID(),
         auth.organizationId,
-        parsed.data.version,
-      )
-      .run();
-    if (result.meta.changes === 0) {
+        modelNormalized.name,
+        modelNormalized.normalizedName,
+        now,
+        now,
+        ...guardParams,
+      ),
+    );
+  }
+  if (makeNormalized !== null) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO vehicle_makes (id, organization_id, name, normalized_name, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE ${guardSql}
+         ON CONFLICT (organization_id, normalized_name)
+         DO UPDATE SET updated_at = excluded.updated_at`,
+      ).bind(
+        crypto.randomUUID(),
+        auth.organizationId,
+        makeNormalized.name,
+        makeNormalized.normalizedName,
+        now,
+        now,
+        ...guardParams,
+      ),
+    );
+  }
+  statements.push(
+    auditStatementIf(
+      c.env,
+      {
+        action:
+          previous.customer_id === parsed.data.customerId
+            ? "VEHICLE_UPDATED"
+            : "VEHICLE_OWNERSHIP_CHANGED",
+        auth,
+        next: parsed.data,
+        previous,
+        recordId: vehicleId,
+        recordType: "VEHICLE",
+        requestId: c.get("requestId"),
+      },
+      guardSql,
+      guardParams,
+    ),
+  );
+  try {
+    const results = await c.env.DB.batch(statements);
+    if ((results[0]?.meta.changes ?? 0) === 0) {
       throw new ApiError(
         409,
         "RESOURCE_CONFLICT",
         "This vehicle changed on another device.",
       );
-    }
-    if (modelNormalized !== null) {
-      await c.env.DB.prepare(
-        `INSERT INTO vehicle_models (id, organization_id, name, normalized_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (organization_id, normalized_name)
-         DO UPDATE SET updated_at = excluded.updated_at`,
-      )
-        .bind(
-          crypto.randomUUID(),
-          auth.organizationId,
-          modelNormalized.name,
-          modelNormalized.normalizedName,
-          now,
-          now,
-        )
-        .run();
-    }
-    if (makeNormalized !== null) {
-      await c.env.DB.prepare(
-        `INSERT INTO vehicle_makes (id, organization_id, name, normalized_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (organization_id, normalized_name)
-         DO UPDATE SET updated_at = excluded.updated_at`,
-      )
-        .bind(
-          crypto.randomUUID(),
-          auth.organizationId,
-          makeNormalized.name,
-          makeNormalized.normalizedName,
-          now,
-          now,
-        )
-        .run();
     }
   } catch (error) {
     if (duplicate(error))
@@ -442,20 +488,8 @@ vehicleRoutes.patch("/:id", requirePermission("vehicles.update"), async (c) => {
   const updated = await c.env.DB.prepare(
     "SELECT v.*, vt.code AS vehicle_type_code, vt.name AS vehicle_type_name FROM vehicles v INNER JOIN vehicle_types vt ON vt.id = v.vehicle_type_id WHERE v.id = ?",
   )
-    .bind(c.req.param("id"))
+    .bind(vehicleId)
     .first();
-  await auditStatement(c.env, {
-    action:
-      previous.customer_id === parsed.data.customerId
-        ? "VEHICLE_UPDATED"
-        : "VEHICLE_OWNERSHIP_CHANGED",
-    auth,
-    next: updated,
-    previous,
-    recordId: c.req.param("id"),
-    recordType: "VEHICLE",
-    requestId: c.get("requestId"),
-  }).run();
   return c.json({ data: updated, success: true });
 });
 

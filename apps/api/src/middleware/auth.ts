@@ -113,16 +113,22 @@ export const requireAdmin = createMiddleware<AppBindings>(async (c, next) => {
   await next();
 });
 
+export function assertPermission(
+  auth: { readonly permissions: readonly Permission[]; readonly role: string },
+  permission: Permission,
+): void {
+  if (auth.role !== "ADMIN" && !auth.permissions.includes(permission)) {
+    throw new ApiError(
+      403,
+      "AUTH_PERMISSION_DENIED",
+      "You do not have permission to perform this action.",
+    );
+  }
+}
+
 export function requirePermission(permission: Permission) {
   return createMiddleware<AppBindings>(async (c, next) => {
-    const auth = c.get("auth");
-    if (auth.role !== "ADMIN" && !auth.permissions.includes(permission)) {
-      throw new ApiError(
-        403,
-        "AUTH_PERMISSION_DENIED",
-        "You do not have permission to perform this action.",
-      );
-    }
+    assertPermission(c.get("auth"), permission);
     await next();
   });
 }

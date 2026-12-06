@@ -284,7 +284,8 @@ describe("wash, timer, payment, and refund workflow", () => {
           benefits: { replaceExisting: true, referralCode: "RAVI500" },
           expectedVersion: version,
           idempotencyKey: "referral-full-payment-0001",
-          employeeCode: "EMP001", method: "UPI",
+          employeeCode: "EMP001",
+          method: "UPI",
           washJobId: created.data.id,
         }),
         headers,
@@ -522,7 +523,8 @@ describe("wash, timer, payment, and refund workflow", () => {
         body: JSON.stringify({
           amountMinor: 5000,
           idempotencyKey: "payment-key-partial-0001",
-          employeeCode: "EMP001", method: "UPI",
+          employeeCode: "EMP001",
+          method: "UPI",
           washJobId: created.data.id,
         }),
         headers,
@@ -549,7 +551,8 @@ describe("wash, timer, payment, and refund workflow", () => {
         body: JSON.stringify({
           amountMinor: 5000,
           idempotencyKey: "payment-key-partial-0001",
-          employeeCode: "EMP001", method: "UPI",
+          employeeCode: "EMP001",
+          method: "UPI",
           washJobId: created.data.id,
         }),
         headers,
@@ -568,7 +571,8 @@ describe("wash, timer, payment, and refund workflow", () => {
         body: JSON.stringify({
           amountMinor: 9160,
           idempotencyKey: "payment-key-final-00001",
-          employeeCode: "EMP001", method: "CASH",
+          employeeCode: "EMP001",
+          method: "CASH",
           washJobId: created.data.id,
         }),
         headers,
@@ -665,7 +669,8 @@ describe("wash, timer, payment, and refund workflow", () => {
         body: JSON.stringify({
           amountMinor: 10000,
           idempotencyKey: "refund-false-pay-001",
-          employeeCode: "EMP001", method: "CASH",
+          employeeCode: "EMP001",
+          method: "CASH",
           washJobId: created.data.id,
         }),
         headers,
@@ -748,7 +753,8 @@ describe("wash, timer, payment, and refund workflow", () => {
         body: JSON.stringify({
           amountMinor: 10000,
           idempotencyKey: "refund-absent-pay-001",
-          employeeCode: "EMP001", method: "CASH",
+          employeeCode: "EMP001",
+          method: "CASH",
           washJobId: created.data.id,
         }),
         headers,
@@ -957,7 +963,8 @@ describe("wash, timer, payment, and refund workflow", () => {
         body: JSON.stringify({
           amountMinor: 5000,
           idempotencyKey: "assigned-filter-pay-0001",
-          employeeCode: "EMP002", method: "UPI",
+          employeeCode: "EMP002",
+          method: "UPI",
           washJobId: created.data.id,
         }),
         headers,
@@ -1045,9 +1052,13 @@ describe("wash, timer, payment, and refund workflow", () => {
       .bind(JSON.stringify(["payments.create", "wash_jobs.create"]))
       .run();
     const staffHeaders = { cookie: `__Host-washpro_session=${rawStaffToken}` };
-    const unfiltered = await app.request("/api/v1/payments", {
-      headers: staffHeaders,
-    }, env);
+    const unfiltered = await app.request(
+      "/api/v1/payments",
+      {
+        headers: staffHeaders,
+      },
+      env,
+    );
     expect(unfiltered.status).toBe(200);
     for (const query of [
       "from=2026-07-23",
@@ -1055,9 +1066,13 @@ describe("wash, timer, payment, and refund workflow", () => {
       "assignedUserId=staff-wash",
       "from=2026-07-01&to=2026-07-31&assignedUserId=staff-wash",
     ]) {
-      const denied = await app.request(`/api/v1/payments?${query}`, {
-        headers: staffHeaders,
-      }, env);
+      const denied = await app.request(
+        `/api/v1/payments?${query}`,
+        {
+          headers: staffHeaders,
+        },
+        env,
+      );
       expect(denied.status).toBe(403);
       expect(
         (await denied.json<{ error: { code: string } }>()).error.code,
@@ -1067,9 +1082,13 @@ describe("wash, timer, payment, and refund workflow", () => {
 
   it("returns branch-scoped staff options for administrators", async () => {
     const headers = await mutationHeaders();
-    const response = await app.request("/api/v1/payments/filter-options", {
-      headers: { cookie: headers["cookie"] ?? "" },
-    }, env);
+    const response = await app.request(
+      "/api/v1/payments/filter-options",
+      {
+        headers: { cookie: headers["cookie"] ?? "" },
+      },
+      env,
+    );
     expect(response.status).toBe(200);
     const body = await response.json<{
       data: {
@@ -1085,9 +1104,7 @@ describe("wash, timer, payment, and refund workflow", () => {
       "Shift B",
       "Wash Staff",
     ]);
-    const byId = new Map(
-      body.data.staff.map((staff) => [staff.id, staff]),
-    );
+    const byId = new Map(body.data.staff.map((staff) => [staff.id, staff]));
     expect(byId.get("staff-wash")).toMatchObject({
       active: true,
       name: "Wash Staff",
@@ -1105,13 +1122,17 @@ describe("wash, timer, payment, and refund workflow", () => {
 
   it("denies filter options for staff members", async () => {
     const staffHeaders = { cookie: `__Host-washpro_session=${rawStaffToken}` };
-    const denied = await app.request("/api/v1/payments/filter-options", {
-      headers: staffHeaders,
-    }, env);
+    const denied = await app.request(
+      "/api/v1/payments/filter-options",
+      {
+        headers: staffHeaders,
+      },
+      env,
+    );
     expect(denied.status).toBe(403);
-    expect(
-      (await denied.json<{ error: { code: string } }>()).error.code,
-    ).toBe("AUTH_PERMISSION_DENIED");
+    expect((await denied.json<{ error: { code: string } }>()).error.code).toBe(
+      "AUTH_PERMISSION_DENIED",
+    );
   });
 
   it("accepts payment without employeeCode for backward compatibility", async () => {
@@ -1125,7 +1146,10 @@ describe("wash, timer, payment, and refund workflow", () => {
           customerId: "customer-wash",
           idempotencyKey: "backward-compat-create-0001",
           initialStatus: "WAITING",
-          location: { place: "Test Location, Kochi", capturedAt: new Date().toISOString() },
+          location: {
+            place: "Test Location, Kochi",
+            capturedAt: new Date().toISOString(),
+          },
           photoAssetId: "asset-live-wash-7",
           primaryServiceId: "service-primary",
           vehicleId: "vehicle-wash",
@@ -1222,14 +1246,20 @@ describe("wash, timer, payment, and refund workflow", () => {
       "SELECT assigned_user_id, assigned_user_name_snapshot FROM wash_jobs WHERE id = ?",
     )
       .bind(created.data.id)
-      .first<{ assigned_user_id: string; assigned_user_name_snapshot: string }>();
+      .first<{
+        assigned_user_id: string;
+        assigned_user_name_snapshot: string;
+      }>();
     expect(jobAfter!.assigned_user_id).toBe("staff-wash");
 
     const payRow = await env.DB.prepare(
       "SELECT collected_by_user_id, collected_by_name_snapshot FROM payments WHERE wash_job_id = ? AND status = 'SUCCESS'",
     )
       .bind(created.data.id)
-      .first<{ collected_by_user_id: string; collected_by_name_snapshot: string }>();
+      .first<{
+        collected_by_user_id: string;
+        collected_by_name_snapshot: string;
+      }>();
     expect(payRow!.collected_by_user_id).toBe("staff-wash-2");
     expect(payRow!.collected_by_name_snapshot).toBe("Shift B");
   });
@@ -1281,7 +1311,9 @@ describe("wash, timer, payment, and refund workflow", () => {
       env,
     );
     expect(payment.status).toBe(422);
-    const err = await payment.json<{ error: { code: string; message: string } }>();
+    const err = await payment.json<{
+      error: { code: string; message: string };
+    }>();
     expect(err.error.code).toBe("EMPLOYEE_INACTIVE");
     expect(err.error.message).toBe("This employee account is inactive.");
   });
@@ -1308,8 +1340,199 @@ describe("wash, timer, payment, and refund workflow", () => {
       env,
     );
     expect(unknown.status).toBe(422);
+    expect((await unknown.json<{ error: { code: string } }>()).error.code).toBe(
+      "EMPLOYEE_CODE_NOT_FOUND",
+    );
+  });
+
+  async function createCompletedJob(key: string) {
+    const headers = await mutationHeaders();
+    const assetId = `asset-${key}`;
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO file_assets (id, organization_id, branch_id, bucket_name, object_key, mime_type, size_bytes, asset_type, access_level, upload_status, uploaded_by_user_id, created_at, ready_at, metadata_json) VALUES (?, 'org-wash', 'branch-wash', 'UPLOADS', ?, 'image/jpeg', 4, 'VEHICLE_LIVE_PHOTO', 'PRIVATE', 'READY', 'admin-wash', ?, ?, ?)",
+    )
+      .bind(
+        assetId,
+        `org-wash/${key}.jpg`,
+        timestamp,
+        timestamp,
+        JSON.stringify({
+          captureSource: "CAMERA",
+          capturedAt: new Date().toISOString(),
+          height: 480,
+          width: 640,
+        }),
+      )
+      .run();
+    const createdResponse = await app.request(
+      "/api/v1/wash-jobs",
+      {
+        body: JSON.stringify({
+          assignedUserId: "staff-wash",
+          customerId: "customer-referral-wash",
+          idempotencyKey: key,
+          initialStatus: "WAITING",
+          location: {
+            place: "Test Location, Kochi",
+            capturedAt: new Date().toISOString(),
+          },
+          photoAssetId: assetId,
+          primaryServiceId: "service-primary",
+          vehicleId: "vehicle-referral-wash",
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(createdResponse.status, await createdResponse.clone().text()).toBe(
+      201,
+    );
+    const created = await createdResponse.json<{
+      data: { id: string; total_amount_minor: number; version: number };
+    }>();
+    let version = created.data.version;
+    for (const action of ["start", "complete"] as const) {
+      const response = await app.request(
+        `/api/v1/wash-jobs/${created.data.id}/${action}`,
+        { body: JSON.stringify({ version }), headers, method: "POST" },
+        env,
+      );
+      expect(response.status).toBe(200);
+      version = (await response.json<{ data: { version: number } }>()).data
+        .version;
+    }
+    return { ...created.data, headers };
+  }
+
+  async function pay(
+    jobId: string,
+    amountMinor: number,
+    idempotencyKey: string,
+    headers: Record<string, string>,
+  ) {
+    return app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor,
+          idempotencyKey,
+          method: "UPI",
+          washJobId: jobId,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+  }
+
+  it("records exactly one of two concurrent payments with the same amount", async () => {
+    const job = await createCompletedJob("stock-concurrent-same-001");
+    const [first, second] = await Promise.all([
+      pay(job.id, 5000, "stock-concurrent-pay-a-001", job.headers),
+      pay(job.id, 5000, "stock-concurrent-pay-b-001", job.headers),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    const failed = first.status === 409 ? first : second;
+    expect((await failed.json<{ error: { code: string } }>()).error.code).toBe(
+      "STALE_VERSION",
+    );
     expect(
-      (await unknown.json<{ error: { code: string } }>()).error.code,
-    ).toBe("EMPLOYEE_CODE_NOT_FOUND");
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM payments WHERE wash_job_id = ?",
+      )
+        .bind(job.id)
+        .first("count"),
+    ).toBe(1);
+    const row = await env.DB.prepare(
+      "SELECT paid_amount_minor, balance_minor, payment_status FROM wash_jobs WHERE id = ?",
+    )
+      .bind(job.id)
+      .first<{
+        paid_amount_minor: number;
+        balance_minor: number;
+        payment_status: string;
+      }>();
+    expect(row).toEqual({
+      paid_amount_minor: 5000,
+      balance_minor: job.total_amount_minor - 5000,
+      payment_status: "PARTIALLY_PAID",
+    });
+  });
+
+  it("keeps the ledger and balance consistent when concurrent payments differ", async () => {
+    const job = await createCompletedJob("stock-concurrent-diff-001");
+    const [first, second] = await Promise.all([
+      pay(job.id, 5000, "stock-concurrent-diff-pay-a-001", job.headers),
+      pay(job.id, 4000, "stock-concurrent-diff-pay-b-001", job.headers),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    const payments = await env.DB.prepare(
+      "SELECT amount_minor FROM payments WHERE wash_job_id = ?",
+    )
+      .bind(job.id)
+      .all<{ amount_minor: number }>();
+    expect(payments.results).toHaveLength(1);
+    const [paymentRow] = payments.results as [{ amount_minor: number }];
+    const paid = paymentRow.amount_minor;
+    const row = await env.DB.prepare(
+      "SELECT paid_amount_minor, balance_minor FROM wash_jobs WHERE id = ?",
+    )
+      .bind(job.id)
+      .first<{ paid_amount_minor: number; balance_minor: number }>();
+    expect(row).toEqual({
+      paid_amount_minor: paid,
+      balance_minor: job.total_amount_minor - paid,
+    });
+  });
+
+  it("records exactly one of two concurrent refunds", async () => {
+    const job = await createCompletedJob("stock-concurrent-refund-001");
+    const payment = await pay(
+      job.id,
+      5000,
+      "stock-concurrent-refund-pay-001",
+      job.headers,
+    );
+    expect(payment.status).toBe(201);
+    const paymentId = (await payment.json<{ data: { id: string } }>()).data.id;
+    const refund = (key: string) =>
+      app.request(
+        `/api/v1/payments/${paymentId}/refund`,
+        {
+          body: JSON.stringify({
+            amountMinor: 1000,
+            idempotencyKey: key,
+            reason: "Concurrent refund",
+          }),
+          headers: job.headers,
+          method: "POST",
+        },
+        env,
+      );
+    const [first, second] = await Promise.all([
+      refund("stock-concurrent-refund-a-001"),
+      refund("stock-concurrent-refund-b-001"),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    const failed = first.status === 409 ? first : second;
+    expect((await failed.json<{ error: { code: string } }>()).error.code).toBe(
+      "STALE_VERSION",
+    );
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM refunds WHERE wash_job_id = ?",
+      )
+        .bind(job.id)
+        .first("count"),
+    ).toBe(1);
+    expect(
+      await env.DB.prepare(
+        "SELECT refunded_amount_minor FROM wash_jobs WHERE id = ?",
+      )
+        .bind(job.id)
+        .first("refunded_amount_minor"),
+    ).toBe(1000);
   });
 });

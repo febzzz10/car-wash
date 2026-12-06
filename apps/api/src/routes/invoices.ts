@@ -15,7 +15,7 @@ import {
   parseListCursor,
   parseListLimit,
 } from "../services/pagination";
-import { maskPhoneSnapshotRow } from "../services/phone-masking";
+import { maskInvoiceSnapshotRow } from "../services/phone-masking";
 import { sendInvoiceEmailForInvoice } from "../services/invoice-email";
 import { buildWhatsAppMessage, buildWhatsAppUrl } from "../services/whatsapp";
 import {
@@ -171,9 +171,9 @@ invoiceJobRoutes.post(
       .first<string>("resource_id");
     if (replayId !== null) {
       const existing = await c.env.DB.prepare(
-        "SELECT * FROM invoices WHERE id = ? AND organization_id = ?",
+        "SELECT * FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ?",
       )
-        .bind(replayId, auth.organizationId)
+        .bind(replayId, auth.organizationId, auth.branchId)
         .first<Record<string, unknown>>();
       if (existing !== null) {
         return c.json({
@@ -184,9 +184,9 @@ invoiceJobRoutes.post(
       }
     }
     const existingForJob = await c.env.DB.prepare(
-      "SELECT * FROM invoices WHERE wash_job_id = ? AND organization_id = ? AND revision_number = 0",
+      "SELECT * FROM invoices WHERE wash_job_id = ? AND organization_id = ? AND branch_id = ? AND revision_number = 0",
     )
-      .bind(c.req.param("id"), auth.organizationId)
+      .bind(c.req.param("id"), auth.organizationId, auth.branchId)
       .first<Record<string, unknown>>();
     if (existingForJob !== null) {
       return c.json({
@@ -209,9 +209,9 @@ invoiceJobRoutes.post(
      INNER JOIN customers c ON c.id = w.customer_id
      INNER JOIN users u ON u.id = w.assigned_user_id
      LEFT JOIN referral_codes rc ON rc.customer_id = w.customer_id
-     WHERE w.id = ? AND w.organization_id = ?`,
+     WHERE w.id = ? AND w.organization_id = ? AND w.branch_id = ?`,
     )
-      .bind(c.req.param("id"), auth.organizationId)
+      .bind(c.req.param("id"), auth.organizationId, auth.branchId)
       .first<InvoiceJobRow>();
     if (job === null)
       throw new ApiError(
@@ -548,7 +548,7 @@ invoiceJobRoutes.post(
       .bind(invoiceId)
       .first();
     return c.json(
-      { data: maskPhoneSnapshotRow(invoice, auth.role), success: true },
+      { data: maskInvoiceSnapshotRow(invoice, auth.role), success: true },
       201,
     );
   },
@@ -559,8 +559,14 @@ invoiceRoutes.get("/", requirePermission("invoices.generate"), async (c) => {
   const query = c.req.query("search")?.trim() ?? "";
   const search = `%${query}%`;
   const columns = `id, wash_job_id, invoice_number, revision_number, invoice_status, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, total_minor, paid_minor, balance_minor, payment_status_snapshot, issued_at, created_at`;
-  const filters = `organization_id = ? AND (invoice_number LIKE ? OR customer_phone_snapshot LIKE ? OR vehicle_registration_snapshot LIKE ?)`;
-  const baseParams = [auth.organizationId, search, search, search] as const;
+  const filters = `organization_id = ? AND branch_id = ? AND (invoice_number LIKE ? OR customer_phone_snapshot LIKE ? OR vehicle_registration_snapshot LIKE ?)`;
+  const baseParams = [
+    auth.organizationId,
+    auth.branchId,
+    search,
+    search,
+    search,
+  ] as const;
   // Temporary rollout-compatibility path: the previously deployed Web
   // client calls this endpoint without limit/cursor and expects the legacy
   // bare-array shape. Remove once the new paginated Web is verified.
@@ -578,7 +584,7 @@ invoiceRoutes.get("/", requirePermission("invoices.generate"), async (c) => {
       .all();
     return c.json({
       data: result.results.map((invoice) =>
-        maskPhoneSnapshotRow(invoice, auth.role),
+        maskInvoiceSnapshotRow(invoice, auth.role),
       ),
       success: true,
     });
@@ -627,7 +633,7 @@ invoiceRoutes.get("/", requirePermission("invoices.generate"), async (c) => {
   return c.json({
     data: {
       invoices: pageRows.map((invoice) =>
-        maskPhoneSnapshotRow(invoice, auth.role),
+        maskInvoiceSnapshotRow(invoice, auth.role),
       ),
       pagination: { hasNext, limit, nextCursor },
     },
@@ -657,17 +663,17 @@ invoiceRoutes.post(
       .first<string>("resource_id");
     if (replayId !== null) {
       const replay = await c.env.DB.prepare(
-        "SELECT * FROM invoices WHERE id = ? AND organization_id = ?",
+        "SELECT * FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ?",
       )
-        .bind(replayId, auth.organizationId)
+        .bind(replayId, auth.organizationId, auth.branchId)
         .first();
       if (replay !== null)
         return c.json({ data: replay, idempotentReplay: true, success: true });
     }
     const previous = await c.env.DB.prepare(
-      "SELECT id, branch_id, wash_job_id, invoice_number, revision_number, invoice_snapshot_json, business_logo_asset_id FROM invoices WHERE id = ? AND organization_id = ? AND invoice_status IN ('ISSUED', 'REVISED')",
+      "SELECT id, branch_id, wash_job_id, invoice_number, revision_number, invoice_snapshot_json, business_logo_asset_id FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ? AND invoice_status IN ('ISSUED', 'REVISED')",
     )
-      .bind(c.req.param("id"), auth.organizationId)
+      .bind(c.req.param("id"), auth.organizationId, auth.branchId)
       .first<RevisionInvoiceRow>();
     if (previous === null)
       throw new ApiError(
@@ -677,9 +683,9 @@ invoiceRoutes.post(
       );
     const latestRevision =
       (await c.env.DB.prepare(
-        "SELECT COALESCE(MAX(revision_number), -1) AS revision FROM invoices WHERE wash_job_id = ? AND organization_id = ?",
+        "SELECT COALESCE(MAX(revision_number), -1) AS revision FROM invoices WHERE wash_job_id = ? AND organization_id = ? AND branch_id = ?",
       )
-        .bind(previous.wash_job_id, auth.organizationId)
+        .bind(previous.wash_job_id, auth.organizationId, auth.branchId)
         .first<number>("revision")) ?? -1;
     if (previous.revision_number !== latestRevision)
       throw new ApiError(
@@ -814,7 +820,7 @@ invoiceRoutes.post(
         COALESCE(?, thank_you_message_snapshot), COALESCE(?, terms_snapshot),
         COALESCE(?, footer_snapshot), ?, ?, ?, ?, ?, ?, id, ?,
         coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor
-      FROM invoices WHERE id = ? AND organization_id = ?`,
+      FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ?`,
         ).bind(
           invoiceId,
           revisionNumber,
@@ -837,6 +843,7 @@ invoiceRoutes.post(
           now.toISOString(),
           previous.id,
           auth.organizationId,
+          auth.branchId,
         ),
         ...items.results.map((item) =>
           c.env.DB.prepare(
@@ -907,7 +914,10 @@ invoiceRoutes.post(
       .first<Record<string, unknown>>();
     return c.json(
       {
-        data: revised ?? { id: invoiceId },
+        data:
+          revised === null
+            ? { id: invoiceId }
+            : maskInvoiceSnapshotRow(revised, auth.role),
         success: true,
       },
       201,
@@ -927,9 +937,9 @@ function isValidMinorAmount(value: unknown): value is number {
 invoiceRoutes.get("/:id", requirePermission("invoices.generate"), async (c) => {
   const auth = c.get("auth");
   const invoice = await c.env.DB.prepare(
-    "SELECT * FROM invoices WHERE id = ? AND organization_id = ?",
+    "SELECT * FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ?",
   )
-    .bind(c.req.param("id"), auth.organizationId)
+    .bind(c.req.param("id"), auth.organizationId, auth.branchId)
     .first<Record<string, unknown>>();
   if (invoice === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice not found.");
@@ -972,7 +982,10 @@ invoiceRoutes.get("/:id", requirePermission("invoices.generate"), async (c) => {
     .bind(c.req.param("id"))
     .all();
   return c.json({
-    data: { ...maskPhoneSnapshotRow(invoice, auth.role), items: items.results },
+    data: {
+      ...maskInvoiceSnapshotRow(invoice, auth.role),
+      items: items.results,
+    },
     success: true,
   });
 });
@@ -983,9 +996,9 @@ invoiceRoutes.get(
   async (c) => {
     const auth = c.get("auth");
     const asset = await c.env.DB.prepare(
-      "SELECT i.invoice_number, fa.object_key, fa.mime_type FROM invoices i INNER JOIN file_assets fa ON fa.id = i.pdf_asset_id WHERE i.id = ? AND i.organization_id = ? AND fa.upload_status = 'READY'",
+      "SELECT i.invoice_number, fa.object_key, fa.mime_type FROM invoices i INNER JOIN file_assets fa ON fa.id = i.pdf_asset_id WHERE i.id = ? AND i.organization_id = ? AND i.branch_id = ? AND fa.upload_status = 'READY'",
     )
-      .bind(c.req.param("id"), auth.organizationId)
+      .bind(c.req.param("id"), auth.organizationId, auth.branchId)
       .first<InvoiceAssetRow>();
     if (asset === null)
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
@@ -1040,9 +1053,9 @@ invoiceRoutes.get(
         payment_status_snapshot, referral_code_snapshot,
         vehicle_registration_snapshot, total_minor, currency_code,
         invoice_snapshot_json
-       FROM invoices WHERE id = ? AND organization_id = ?`,
+      FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ?`,
     )
-      .bind(c.req.param("id"), auth.organizationId)
+      .bind(c.req.param("id"), auth.organizationId, auth.branchId)
       .first<WhatsAppInvoiceRow>();
     if (invoice === null)
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice not found.");

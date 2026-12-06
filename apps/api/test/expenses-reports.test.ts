@@ -5,10 +5,15 @@ import { app } from "../src/app";
 import { createCsrfToken, hashSessionToken } from "../src/security/tokens";
 
 const rawToken = "expense-report-session-token";
+const staffRawToken = "expense-report-staff-session-token";
 const timestamp = "2026-07-23T14:00:00.000Z";
 
 beforeEach(async () => {
   const tokenHash = await hashSessionToken(rawToken, env.SESSION_PEPPER);
+  const staffTokenHash = await hashSessionToken(
+    staffRawToken,
+    env.SESSION_PEPPER,
+  );
   await env.DB.batch([
     env.DB.prepare(
       "INSERT OR IGNORE INTO organizations (id, display_name, created_at, updated_at) VALUES ('org-report', 'Report Test', ?, ?)",
@@ -25,15 +30,21 @@ beforeEach(async () => {
     env.DB.prepare(
       "INSERT OR IGNORE INTO expense_categories (id, organization_id, code, name, created_at, updated_at) VALUES ('category-report', 'org-report', 'CHEMICALS', 'Chemicals', ?, ?)",
     ).bind(timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, permissions_json, created_at, updated_at) VALUES ('staff-report', 'org-report', 'branch-report', 'Report Staff', 'report-staff', 'report-staff', 'unused', 'STAFF', 'ACTIVE', '[\"reports.profit\"]', ?, ?)",
+    ).bind(timestamp, timestamp),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO user_sessions (id, organization_id, user_id, token_hash, status, created_at, last_seen_at, expires_at) VALUES ('session-report-staff', 'org-report', 'staff-report', ?, 'ACTIVE', ?, ?, '2099-01-01T00:00:00.000Z')",
+    ).bind(staffTokenHash, timestamp, timestamp),
   ]);
 });
 
-async function headers(): Promise<Record<string, string>> {
+async function headers(token = rawToken): Promise<Record<string, string>> {
   return {
     "content-type": "application/json",
-    cookie: `__Host-washpro_session=${rawToken}`,
+    cookie: `__Host-washpro_session=${token}`,
     origin: "https://washpro.test",
-    "x-csrf-token": await createCsrfToken(rawToken, env.CSRF_SECRET),
+    "x-csrf-token": await createCsrfToken(token, env.CSRF_SECRET),
   };
 }
 
@@ -121,7 +132,9 @@ describe("expenses and reporting", () => {
     expect(csv.split("\r\n")[0]).toBe(
       '"Date","Reference","Category","Title","Amount","Payment","Status"',
     );
-    expect(csv).toContain('"Chemicals","Cleaning supplies",30.00,"UPI","CANCELLED"');
+    expect(csv).toContain(
+      '"Chemicals","Cleaning supplies",30.00,"UPI","CANCELLED"',
+    );
     expect(csv).not.toContain("3000");
     expect(csv).not.toContain("minor");
 
@@ -238,5 +251,70 @@ describe("expenses and reporting", () => {
         "SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = 'org-report' AND record_type = 'EXPENSE_CATEGORY'",
       ).first<number>("count"),
     ).toBe(2);
+  });
+
+  it("exports only the reports a staff member has permission for", async () => {
+    const staffHeaders = await headers(staffRawToken);
+    const profit = await app.request(
+      "/api/v1/reports/profit?from=2026-07-23&to=2026-07-23",
+      { headers: staffHeaders },
+      env,
+    );
+    expect(profit.status).toBe(200);
+
+    const revenue = await app.request(
+      "/api/v1/reports/revenue?from=2026-07-23&to=2026-07-23",
+      { headers: staffHeaders },
+      env,
+    );
+    expect(revenue.status).toBe(403);
+
+    const profitExport = await app.request(
+      "/api/v1/reports/export",
+      {
+        body: JSON.stringify({
+          format: "CSV",
+          from: "2026-07-23",
+          report: "profit",
+          to: "2026-07-23",
+        }),
+        headers: staffHeaders,
+        method: "POST",
+      },
+      env,
+    );
+    expect(profitExport.status).toBe(200);
+
+    const revenueExport = await app.request(
+      "/api/v1/reports/export",
+      {
+        body: JSON.stringify({
+          format: "CSV",
+          from: "2026-07-23",
+          report: "revenue",
+          to: "2026-07-23",
+        }),
+        headers: staffHeaders,
+        method: "POST",
+      },
+      env,
+    );
+    expect(revenueExport.status).toBe(403);
+    expect(
+      (await revenueExport.json<{ error: { code: string } }>()).error.code,
+    ).toBe("AUTH_PERMISSION_DENIED");
+  });
+
+  it("validates export input before checking report permission", async () => {
+    const response = await app.request(
+      "/api/v1/reports/export",
+      {
+        body: JSON.stringify({ report: "unknown" }),
+        headers: await headers(staffRawToken),
+        method: "POST",
+      },
+      env,
+    );
+    expect(response.status).toBe(422);
   });
 });

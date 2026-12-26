@@ -48,7 +48,7 @@ export async function readNumberPlate(
 ): Promise<PlateReadOutcome> {
   const cloudReader = deps.cloudReader ?? defaultCloudReader;
   const onDeviceReader = deps.onDeviceReader ?? readPlateWithPaddleOnnx;
-  const cloudTimeoutMs = deps.cloudTimeoutMs ?? 8_000;
+  const cloudTimeoutMs = deps.cloudTimeoutMs ?? 15_000;
 
   const controller = new AbortController();
   let timerId: ReturnType<typeof setTimeout> | undefined;

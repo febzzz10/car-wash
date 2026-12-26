@@ -102,9 +102,10 @@ export function buildPaddleRecTensor(
       const r = pixels[srcIdx] ?? 0;
       const g = pixels[srcIdx + 1] ?? 0;
       const b = pixels[srcIdx + 2] ?? 0;
-      data[dstIdx] = (r / 255 - 0.5) / 0.5;
+      // PaddleOCR expects OpenCV BGR channel order normalized to [-1, 1].
+      data[dstIdx] = (b / 255 - 0.5) / 0.5;
       data[planeSize + dstIdx] = (g / 255 - 0.5) / 0.5;
-      data[2 * planeSize + dstIdx] = (b / 255 - 0.5) / 0.5;
+      data[2 * planeSize + dstIdx] = (r / 255 - 0.5) / 0.5;
     }
   }
 

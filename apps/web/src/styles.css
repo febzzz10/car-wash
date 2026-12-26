@@ -3602,8 +3602,7 @@ legend {
   gap: 0.9rem;
 }
 
-.plate-scanner__viewport,
-.plate-scanner__crop-stage {
+.plate-scanner__viewport {
   position: relative;
   width: 100%;
   overflow: hidden;
@@ -3612,12 +3611,35 @@ legend {
   aspect-ratio: 4 / 3;
 }
 
-.plate-scanner__video,
-.plate-scanner__frame {
+.plate-scanner__video {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.plate-scanner__crop-wrap {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0f172a;
+}
+
+.plate-scanner__crop-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.plate-scanner__frame {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(50vh, 420px);
 }
 
 .plate-scanner__guide {

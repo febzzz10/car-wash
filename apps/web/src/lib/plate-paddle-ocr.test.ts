@@ -30,9 +30,23 @@ describe("decodeCtcGreedy", () => {
     expect(decoded.confidence).toBe(100);
   });
 
-  it("ships the 95-character ASCII PaddleOCR English dictionary", () => {
-    expect(PADDLE_EN_DICT).toHaveLength(95);
+  it("ships the 96-entry PaddleOCR English dictionary including use_space_char", () => {
+    expect(PADDLE_EN_DICT).toHaveLength(96);
     expect(PADDLE_EN_DICT).toContain("A");
     expect(PADDLE_EN_DICT).toContain("0");
+    expect(PADDLE_EN_DICT[95]).toBe(" ");
+  });
+
+  it("decodes CTC class index 96 as a space token", () => {
+    const numClasses = 97;
+    const seq = [28, 29, 96, 1, 2]; // K L ' ' 0 1
+    const logits = new Float32Array(seq.length * numClasses);
+    seq.forEach((cls, t) => {
+      logits[t * numClasses + cls] = 0.95;
+    });
+
+    const decoded = decodeCtcGreedy(logits, seq.length, numClasses, PADDLE_EN_DICT);
+    expect(decoded.text).toBe("KL 01");
+    expect(decoded.confidence).toBe(95);
   });
 });

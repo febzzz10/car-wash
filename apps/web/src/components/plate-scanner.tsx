@@ -315,22 +315,24 @@ export function PlateScannerDialog({
               Align the box tightly around the number plate, then tap{" "}
               <strong>Read plate</strong>.
             </p>
-            <div className="plate-scanner__crop-stage">
-              <img
-                alt="Captured vehicle frame"
-                className="plate-scanner__frame"
-                src={framePreviewUrl}
-              />
-              <div
-                aria-hidden="true"
-                className="plate-scanner__crop-box"
-                style={{
-                  height: `${cropBox.height * 100}%`,
-                  left: `${cropBox.x * 100}%`,
-                  top: `${cropBox.y * 100}%`,
-                  width: `${cropBox.width * 100}%`,
-                }}
-              />
+            <div className="plate-scanner__crop-wrap">
+              <div className="plate-scanner__crop-stage">
+                <img
+                  alt="Captured vehicle frame"
+                  className="plate-scanner__frame"
+                  src={framePreviewUrl}
+                />
+                <div
+                  aria-hidden="true"
+                  className="plate-scanner__crop-box"
+                  style={{
+                    height: `${cropBox.height * 100}%`,
+                    left: `${cropBox.x * 100}%`,
+                    top: `${cropBox.y * 100}%`,
+                    width: `${cropBox.width * 100}%`,
+                  }}
+                />
+              </div>
             </div>
             <div className="plate-scanner__presets">
               <Button
@@ -363,6 +365,22 @@ export function PlateScannerDialog({
                   step={0.02}
                   type="range"
                   value={cropBox.y}
+                />
+              </label>
+              <label>
+                <span>Horizontal position</span>
+                <input
+                  max={Math.max(0, 1 - cropBox.width)}
+                  min={0}
+                  onChange={(event) =>
+                    setCropBox((prev) => ({
+                      ...prev,
+                      x: Number(event.target.value),
+                    }))
+                  }
+                  step={0.02}
+                  type="range"
+                  value={cropBox.x}
                 />
               </label>
               <label>

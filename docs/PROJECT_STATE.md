@@ -6,8 +6,8 @@ _Last updated: 2026-12-27_
 
 | Worker      | Version ID                             | Commit    |
 | ----------- | -------------------------------------- | --------- |
-| washpro-web | `ab620e5d-1754-45aa-a459-76ddb465bb61` | `feat/hybrid-anpr` |
-| car-wash    | `8d2b20bc-d5ad-4474-8990-15e76e17dd07` | `feat/hybrid-anpr` |
+| washpro-web | `683c2b6f-018e-438e-8271-90c67da78d38` | `fix(anpr)` |
+| car-wash    | `9e1b87df-4209-474e-a161-01d8207a745d` | `fix(anpr)` |
 
 ## Production URL
 
@@ -104,6 +104,8 @@ All packages: ✅ 0 errors
 35. **New Wash Step 1 selected customer visibility fix** (deployed 2026-12-27, Web `washpro-web` `461251a4-af39-4f80-88a3-01e9128b7e4e`): On Step 1 (Customer) when `isAdmin && !searching`, the selected customer now always renders **first** under a `"Selected customer"` heading (`aria-pressed="true"`) above `"Recently added customers"` (deduplicated so they never appear twice). Selecting or creating a customer from `NewCustomerDialog` now also clears `vehicleId` and `search`, and the dialog's **WhatsApp / Phone Number** input sets `autoComplete="off"` to prevent browser autofill from covering phone-match suggestions. Web-only deploy; no API/DB change. 5 new regression tests in `apps/web/src/pages/new-wash.test.tsx` (Web suite 36/36 files, 733/733 tests passing).
 
 36. **Hybrid OCR number plate reading (ANPR)** (deployed 2026-12-27, API `car-wash` `8d2b20bc-d5ad-4474-8990-15e76e17dd07`, Web `washpro-web` `ab620e5d-1754-45aa-a459-76ddb465bb61`): Added **Scan plate** buttons to New Wash Step 1 (Customer search — auto-matches customer & vehicle) and Step 2 (Vehicle — selects vehicle, prompts customer switch if owned by another customer, or opens `NewVehicleDialog` pre-filled). Primary server OCR uses Cloudflare Workers AI (`env.AI` binding on `car-wash`, `POST /api/v1/anpr/read` with `@cf/meta/llama-4-scout-17b-16e-instruct` → `@cf/google/gemma-3-12b-it` fallback, rate-limited, in-memory only — no R2/D1 persistence). Automatic client-side fallback lazily loads self-hosted single-threaded `onnxruntime-web/wasm` + Apache-2.0 PaddleOCR `en_PP-OCRv4_rec_infer.onnx` from `/anpr/*` (immutable static assets, `'wasm-unsafe-eval'` CSP token) only when Workers AI is unreachable or returns no candidate. No D1 migration required. Full battery: API 44/44 files (410 tests), Web 41/41 files (748 tests), Domain 77, Contracts 28, Scripts 43 (1,306 tests, 0 failed).
+
+37. **Hybrid ANPR scan-failure fixes** (deployed 2026-12-27, API `car-wash` `9e1b87df-4209-474e-a161-01d8207a745d`, Web `washpro-web` `683c2b6f-018e-438e-8271-90c67da78d38`): Fixed five root causes behind `"On-device OCR (fallback) · No confident read — type the plate manually."`: (a) `apps/api/src/services/anpr.ts` now parses auto-parsed JSON objects on `output.response` and OpenAI-style `choices[0].message.content` (previously only accepted string `response`/`text`, discarding valid `@cf/meta/llama-4-scout-17b-16e-instruct` reads); (b) replaced deprecated `@cf/google/gemma-3-12b-it` (`AiError 5028`) with verified `@cf/mistralai/mistral-small-3.1-24b-instruct`; (c) updated `PlateScannerDialog` + `styles.css` so `.plate-scanner__crop-stage` matches the natural frame aspect ratio (removed `aspect-ratio: 4 / 3` + `object-fit: cover` crop mismatch) and added a `Horizontal position` slider; (d) added the 96th trailing space token (`use_space_char=True`) to `PADDLE_EN_DICT` and switched `buildPaddleRecTensor` to OpenCV BGR channel order for `en_PP-OCRv4_rec_infer.onnx`; (e) raised `cloudTimeoutMs` default to `15_000` ms and added `! Cache-Control` overrides under `/assets/*` and `/anpr/*` in `apps/web/public/_headers`.
 
 ## Known issues
 

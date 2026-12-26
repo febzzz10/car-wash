@@ -112,7 +112,7 @@ describe("ANPR service parsing and fallback", () => {
     expect(result.candidates[0]?.search).toBe("KL01AB1234");
   });
 
-  it("falls back to Gemma 3 when Llama 4 Scout fails", async () => {
+  it("falls back to Mistral Small 3.1 when Llama 4 Scout fails", async () => {
     const called: string[] = [];
     const result = await readPlateWithWorkersAi(async (model) => {
       called.push(model);
@@ -123,6 +123,63 @@ describe("ANPR service parsing and fallback", () => {
     expect(called).toEqual([ANPR_PRIMARY_MODEL, ANPR_FALLBACK_MODEL]);
     expect(result.model).toBe(ANPR_FALLBACK_MODEL);
     expect(result.candidates[0]?.search).toBe("MH12DE1433");
+  });
+
+  it("parses auto-parsed JSON object on response from Llama 4 Scout", async () => {
+    const called: string[] = [];
+    const result = await readPlateWithWorkersAi(async (model) => {
+      called.push(model);
+      return {
+        choices: [
+          {
+            message: {
+              content: '{"plate":"KL01AB1234","confidence":100}',
+            },
+          },
+        ],
+        response: { confidence: 100, plate: "KL01AB1234" },
+      };
+    }, VALID_JPEG);
+
+    expect(called).toEqual([ANPR_PRIMARY_MODEL]);
+    expect(result.model).toBe(ANPR_PRIMARY_MODEL);
+    expect(result.candidates[0]?.search).toBe("KL01AB1234");
+    expect(result.candidates[0]?.confidence).toBe(100);
+  });
+
+  it("parses OpenAI-style choices message content without response field", async () => {
+    const result = await readPlateWithWorkersAi(async () => ({
+      choices: [
+        {
+          message: {
+            content: '{"plate":"KA05MN9988","confidence":91}',
+          },
+        },
+      ],
+    }), VALID_JPEG);
+
+    expect(result.candidates[0]?.search).toBe("KA05MN9988");
+    expect(result.candidates[0]?.confidence).toBe(91);
+  });
+
+  it("falls through to fallback model when primary returns null plate object", async () => {
+    const called: string[] = [];
+    const result = await readPlateWithWorkersAi(async (model) => {
+      called.push(model);
+      if (model === ANPR_PRIMARY_MODEL) {
+        return {
+          choices: [{ message: { content: '{"plate":null,"confidence":0}' } }],
+          response: { confidence: 0, plate: null },
+        };
+      }
+      return {
+        response: '```json\n{"plate":"TN09AB1234","confidence":88}\n```',
+      };
+    }, VALID_JPEG);
+
+    expect(called).toEqual([ANPR_PRIMARY_MODEL, ANPR_FALLBACK_MODEL]);
+    expect(result.model).toBe(ANPR_FALLBACK_MODEL);
+    expect(result.candidates[0]?.search).toBe("TN09AB1234");
   });
 
   it("throws 502 ANPR_UNAVAILABLE when both models fail", async () => {

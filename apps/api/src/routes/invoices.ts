@@ -1,3 +1,4 @@
+import { PAYMENT_METHOD_LABELS } from "@washpro/contracts";
 import { formatWashCardWhatsAppBlock } from "@washpro/domain";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -92,6 +93,7 @@ interface InvoiceJobRow {
   readonly vehicle_model_snapshot: string | null;
   readonly vehicle_registration_snapshot: string;
   readonly vehicle_type_name_snapshot: string;
+  readonly wash_card_discount_minor?: number;
 }
 
 interface JobItemRow {
@@ -298,9 +300,26 @@ invoiceJobRoutes.post(
       ...new Set(
         paymentsResult.results
           .filter((payment) => payment.status === "SUCCESS")
-          .map((payment) => String(payment.payment_method)),
+          .map((payment) => {
+            const raw = String(payment.payment_method);
+            return (
+              PAYMENT_METHOD_LABELS[
+                raw as keyof typeof PAYMENT_METHOD_LABELS
+              ] ?? raw
+            );
+          }),
       ),
     ];
+    const washCardDiscountMinor = job.wash_card_discount_minor ?? 0;
+    const rewardDiscountMinor = Math.max(
+      0,
+      job.reward_discount_minor - washCardDiscountMinor,
+    );
+    const timezone = stringSetting(
+      settings,
+      "business.timezone",
+      "Asia/Kolkata",
+    );
     const tipMinor = paymentsResult.results
       .filter((payment) => payment.status === "SUCCESS")
       .reduce(
@@ -337,11 +356,12 @@ invoiceJobRoutes.post(
       jobReference: job.job_reference,
       manualDiscountMinor: job.manual_discount_minor,
       paidMinor: job.paid_amount_minor - job.refunded_amount_minor,
+      paymentMethods,
       paymentStatus: job.payment_status,
       payments: paymentsResult.results,
       referralCode: job.referral_code,
       referralDiscountMinor: job.referral_discount_minor,
-      rewardDiscountMinor: job.reward_discount_minor,
+      rewardDiscountMinor,
       roundingMinor: job.rounding_minor,
       staffName: job.staff_name,
       subtotalMinor: job.subtotal_minor,
@@ -352,13 +372,14 @@ invoiceJobRoutes.post(
       terms: stringSetting(
         settings,
         "invoice.terms",
-        "Payment records are retained as append-only transactions.",
+        "This is a computer-generated invoice and does not require a signature.",
       ),
       thankYouMessage: stringSetting(
         settings,
         "invoice.thank_you_message",
         "Thank you for choosing WashPro.",
       ),
+      timezone,
       totalMinor: job.total_amount_minor,
       vehicle: [
         job.vehicle_registration_snapshot,
@@ -368,6 +389,7 @@ invoiceJobRoutes.post(
       ]
         .filter(Boolean)
         .join(" - "),
+      washCardDiscountMinor,
       washCompletedAt: job.completed_at,
       washDurationSeconds: job.total_active_seconds,
       washStartedAt: job.started_at,

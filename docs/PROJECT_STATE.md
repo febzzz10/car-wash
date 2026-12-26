@@ -7,7 +7,7 @@ _Last updated: 2026-08-17_
 | Worker      | Version ID                             | Commit    |
 | ----------- | -------------------------------------- | --------- |
 | washpro-web | `43c159ec-bd9b-4c3c-99a6-a65286263e43` | `fix/wash-card-settings` |
-| car-wash    | `60131973-6eb1-468b-b97a-e21aacb2981b` | `feat/wash-card` |
+| car-wash    | `80f4a6c6-fbf9-4d61-9c75-1f33ca1eef8d` | `feat/invoice-pdf` |
 
 ## Production URL
 

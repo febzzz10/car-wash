@@ -541,6 +541,32 @@ export const MIGRATION_CHECKS = {
       "wash_jobs has wash_card_discount_minor.",
     ),
   ],
+  "0022_session_login_location.sql": [
+    countCheck(
+      "session-login-location-columns",
+      count(
+        "SELECT COUNT(*) AS value FROM pragma_table_info('user_sessions') WHERE name IN ('login_location_status', 'login_location_place', 'login_location_captured_at');",
+      ),
+      3,
+      "user_sessions has login location columns.",
+    ),
+    countCheck(
+      "user-last-login-location-columns",
+      count(
+        "SELECT COUNT(*) AS value FROM pragma_table_info('users') WHERE name IN ('last_login_location_place', 'last_login_location_at');",
+      ),
+      2,
+      "users has last login location columns.",
+    ),
+    countCheck(
+      "sessions-org-created-index",
+      count(
+        "SELECT COUNT(*) AS value FROM sqlite_master WHERE type = 'index' AND name = 'ix_sessions_org_created';",
+      ),
+      1,
+      "ix_sessions_org_created index exists.",
+    ),
+  ],
 };
 
 const checkRegistry = MIGRATION_CHECKS;

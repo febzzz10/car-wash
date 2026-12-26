@@ -10,7 +10,7 @@ import {
   equalTokens,
   hashSessionToken,
 } from "../security/tokens";
-import type { AppBindings, AuthContext } from "../types";
+import type { AppBindings, AuthContext, LoginLocationStatus } from "../types";
 
 export const sessionCookieName = "__Host-washpro_session";
 
@@ -18,6 +18,8 @@ interface SessionRow {
   readonly default_branch_id: string | null;
   readonly expires_at: string;
   readonly full_name: string;
+  readonly login_location_place: string | null;
+  readonly login_location_status: LoginLocationStatus;
   readonly organization_id: string;
   readonly permissions_json: string | null;
   readonly role: UserRole;
@@ -51,7 +53,8 @@ export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
   const row = await c.env.DB.prepare(
     `SELECT
       s.id AS session_id, s.organization_id, s.status AS session_status,
-      s.expires_at, u.id AS user_id, u.default_branch_id, u.full_name,
+      s.expires_at, s.login_location_status, s.login_location_place,
+      u.id AS user_id, u.default_branch_id, u.full_name,
       u.role, u.status AS user_status, u.permissions_json
     FROM user_sessions s
     INNER JOIN users u ON u.id = s.user_id AND u.organization_id = s.organization_id
@@ -76,6 +79,8 @@ export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
 
   const auth: AuthContext = {
     branchId: row.default_branch_id,
+    loginLocationPlace: row.login_location_place,
+    loginLocationStatus: row.login_location_status,
     organizationId: row.organization_id,
     permissions: parsePermissions(row.permissions_json),
     role: row.role,

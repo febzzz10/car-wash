@@ -38,9 +38,9 @@ describe("migration 0011 consolidation safety", () => {
     const recorded = await query<{ name: string }>(
       "SELECT name FROM d1_migrations ORDER BY id",
     );
-    expect(recorded.length).toBeGreaterThanOrEqual(21);
+    expect(recorded.length).toBeGreaterThanOrEqual(22);
     expect(recorded[0]?.name).toBe("0001_foundation.sql");
-    expect(recorded.at(-1)?.name).toBe("0021_wash_cards.sql");
+    expect(recorded.at(-1)?.name).toBe("0022_session_login_location.sql");
     expect(
       recorded.some((row) => row.name === "0011_consolidate_vehicle_types.sql"),
     ).toBe(true);

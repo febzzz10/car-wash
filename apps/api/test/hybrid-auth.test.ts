@@ -547,4 +547,50 @@ describe("hybrid_admin_staff authentication", () => {
       error: { code: "AUTH_PERMISSION_DENIED" },
     });
   });
+
+  it("blocks static admin login via username with the database password in hybrid mode", async () => {
+    const beforeCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM user_sessions WHERE user_id = 'hybrid-admin'",
+    ).first<number>("count");
+
+    const attempt = await login("hybrid-admin", "HybridAdmin!234");
+    expect(attempt.response.status).toBe(401);
+    expect(await attempt.response.clone().json()).toMatchObject({
+      error: { code: "AUTH_INVALID_CREDENTIALS" },
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM user_sessions WHERE user_id = 'hybrid-admin'",
+      ).first("count"),
+    ).toBe(beforeCount);
+
+    const adminAttempt = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    expect(adminAttempt.response.status).toBe(200);
+  });
+
+  it("sanitizes unexpected errors on login instead of leaking internal error details", async () => {
+    const brokenEnv = {
+      ...hybridEnv,
+      CACHE: {
+        get: async () => {
+          throw new Error("SECRET_KV_FAILURE_DETAILS");
+        },
+        put: async () => {
+          throw new Error("SECRET_KV_FAILURE_DETAILS");
+        },
+      } as unknown as KVNamespace,
+    };
+    const res = await login(ADMIN_EMAIL, ADMIN_PASSWORD, brokenEnv);
+    expect(res.response.status).toBe(500);
+    const body = await res.response.json<{
+      error: { code: string; message: string };
+      success: boolean;
+    }>();
+    expect(body.success).toBe(false);
+    expect(body.error.code).toBe("INTERNAL_ERROR");
+    expect(body.error.message).toBe("An unexpected error occurred.");
+    expect(body.error.message).not.toContain("SECRET_KV_FAILURE_DETAILS");
+    expect(body.error.message).not.toContain("Login error:");
+    expect(body.error.message).not.toContain("Auth error:");
+  });
 });

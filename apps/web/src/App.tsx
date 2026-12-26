@@ -10,6 +10,7 @@ import {
 import { useAuth } from "./auth";
 import { AppShell } from "./components/app-shell";
 import { ErrorPage } from "./components/error-page";
+import { StaffLocationGate } from "./components/staff-location-gate";
 import { ErrorState, SkeletonRows } from "./components/ui";
 
 export class RouteErrorBoundary extends Component<
@@ -71,11 +72,12 @@ function Suspended({ children }: { readonly children: ReactNode }) {
   return <Suspense fallback={<LoadingPage />}>{children}</Suspense>;
 }
 function Protected() {
-  const { loading, user } = useAuth();
+  const { loading, requiresLoginLocation, user } = useAuth();
   const location = useLocation();
   if (loading) return <LoadingPage />;
   if (user === null)
     return <Navigate replace state={{ from: location.pathname }} to="/login" />;
+  if (requiresLoginLocation === true) return <StaffLocationGate />;
   return <Outlet />;
 }
 function AdminOnly() {

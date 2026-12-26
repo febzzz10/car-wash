@@ -75,6 +75,7 @@ describe("D1 migrations", () => {
       "ix_expenses_date_category",
       "ix_invoices_number",
       "ix_payments_job",
+      "ix_sessions_org_created",
       "ix_sessions_user_expiry",
       "ix_timer_events_job_time",
       "ix_vehicles_registration",

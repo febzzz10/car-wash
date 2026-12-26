@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  MapPin,
   Plus,
   Power,
   RefreshCw,
@@ -34,12 +35,46 @@ interface StaffRecord {
   readonly full_name: string;
   readonly id: string;
   readonly last_login_at?: string | null;
+  readonly last_login_location_at?: string | null;
+  readonly last_login_location_place?: string | null;
   readonly permissions_json?: string | null;
   readonly phone?: string | null;
   readonly role: "ADMIN" | "STAFF";
   readonly status: string;
   readonly username: string;
   readonly version: number;
+}
+
+interface StaffLoginHistoryRecord {
+  readonly created_at: string;
+  readonly employee_code?: string | null;
+  readonly expires_at: string;
+  readonly full_name: string;
+  readonly last_seen_at: string;
+  readonly login_location_captured_at?: string | null;
+  readonly login_location_place?: string | null;
+  readonly login_location_status: string;
+  readonly revoked_at?: string | null;
+  readonly role: "ADMIN" | "STAFF";
+  readonly session_id: string;
+  readonly status: string;
+  readonly user_id: string;
+  readonly username: string;
+}
+
+function renderLoginLocation(place: string | null | undefined, status?: string) {
+  if (place && place.trim().length > 0) {
+    return (
+      <span className="location-cell">
+        <MapPin aria-hidden="true" size={14} />
+        <span>{place}</span>
+      </span>
+    );
+  }
+  if (status === "PENDING") {
+    return <span className="muted">Pending check-in</span>;
+  }
+  return <span className="muted">Not recorded</span>;
 }
 
 type ActionTarget =
@@ -49,6 +84,25 @@ type ActionTarget =
 
 export default function StaffPage() {
   const state = useApiData<readonly StaffRecord[]>("/users");
+  const [draftUserId, setDraftUserId] = useState("");
+  const [draftFrom, setDraftFrom] = useState("");
+  const [draftTo, setDraftTo] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState<{
+    readonly from: string;
+    readonly to: string;
+    readonly userId: string;
+  }>({ from: "", to: "", userId: "" });
+
+  const loginHistoryParams = new URLSearchParams({ limit: "25" });
+  if (appliedFilters.userId) loginHistoryParams.set("userId", appliedFilters.userId);
+  if (appliedFilters.from) loginHistoryParams.set("from", appliedFilters.from);
+  if (appliedFilters.to) loginHistoryParams.set("to", appliedFilters.to);
+  const loginHistory = useApiData<readonly StaffLoginHistoryRecord[]>(
+    `/users/login-history?${loginHistoryParams.toString()}`,
+  );
+  const staffMembers = (state.data ?? []).filter(
+    (member) => member.role === "STAFF",
+  );
   const [editing, setEditing] = useState<StaffRecord | null | undefined>(
     undefined,
   );
@@ -146,6 +200,7 @@ export default function StaffPage() {
                   <th>Role</th>
                   <th>Status</th>
                   <th>Last login</th>
+                  <th>Login location</th>
                   <th>Permissions</th>
                   <th>Actions</th>
                 </tr>
@@ -175,6 +230,7 @@ export default function StaffPage() {
                         <StatusBadge value={user.status} />
                       </td>
                       <td>{dateTime(user.last_login_at)}</td>
+                      <td>{renderLoginLocation(user.last_login_location_place)}</td>
                       <td>
                         {user.role === "ADMIN"
                           ? "Full access"
@@ -228,6 +284,128 @@ export default function StaffPage() {
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <Card className="staff-logins-card">
+        <div className="card-heading">
+          <div>
+            <p className="eyebrow">Attendance & access</p>
+            <h2>Recent staff logins</h2>
+          </div>
+          <Button
+            onClick={loginHistory.reload}
+            tone="secondary"
+            type="button"
+          >
+            <RefreshCw size={15} /> Refresh
+          </Button>
+        </div>
+        <form
+          className="staff-logins-filters"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setAppliedFilters({
+              from: draftFrom,
+              to: draftTo,
+              userId: draftUserId,
+            });
+          }}
+        >
+          <label>
+            <span>Staff member</span>
+            <select
+              onChange={(event) => setDraftUserId(event.target.value)}
+              value={draftUserId}
+            >
+              <option value="">All staff</option>
+              {staffMembers.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>From</span>
+            <input
+              onChange={(event) => setDraftFrom(event.target.value)}
+              type="date"
+              value={draftFrom}
+            />
+          </label>
+          <label>
+            <span>To</span>
+            <input
+              onChange={(event) => setDraftTo(event.target.value)}
+              type="date"
+              value={draftTo}
+            />
+          </label>
+          <div className="staff-logins-filters__actions">
+            <Button type="submit">Apply filters</Button>
+            <Button
+              onClick={() => {
+                setDraftUserId("");
+                setDraftFrom("");
+                setDraftTo("");
+                setAppliedFilters({ from: "", to: "", userId: "" });
+              }}
+              tone="secondary"
+              type="button"
+            >
+              Clear
+            </Button>
+          </div>
+        </form>
+        {loginHistory.loading ? (
+          <SkeletonRows count={4} />
+        ) : loginHistory.error !== null ? (
+          <ErrorState
+            message={loginHistory.error}
+            onRetry={loginHistory.reload}
+          />
+        ) : (loginHistory.data?.length ?? 0) === 0 ? (
+          <EmptyState
+            icon={MapPin}
+            message="Staff login locations and timestamps will appear here when staff sign in."
+            title="No staff logins yet"
+          />
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Staff</th>
+                  <th>Login location</th>
+                  <th>Login time</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loginHistory.data?.map((entry) => (
+                  <tr key={entry.session_id}>
+                    <td>
+                      <strong>{entry.full_name}</strong>
+                      <small>
+                        @{entry.username}
+                        {entry.employee_code ? ` · ${entry.employee_code}` : ""}
+                      </small>
+                    </td>
+                    <td>
+                      {renderLoginLocation(
+                        entry.login_location_place,
+                        entry.login_location_status,
+                      )}
+                    </td>
+                    <td>{dateTime(entry.created_at)}</td>
+                    <td>
+                      <StatusBadge value={entry.status} />
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -645,10 +823,14 @@ function StaffActivity({
     }[];
     readonly loginAttempts: readonly {
       readonly attempted_at: string;
-      readonly outcome: string;
+      readonly success?: number;
     }[];
     readonly sessions: readonly {
       readonly created_at: string;
+      readonly id?: string;
+      readonly login_location_captured_at?: string | null;
+      readonly login_location_place?: string | null;
+      readonly login_location_status?: string;
       readonly status: string;
     }[];
   }>(`/users/${user?.id ?? "none"}/activity`, user !== null);
@@ -663,18 +845,55 @@ function StaffActivity({
       ) : state.error !== null ? (
         <ErrorState message={state.error} />
       ) : (
-        <div className="activity-list dialog-activity">
-          {state.data?.audits.map((item, index) => (
-            <div className="activity-item" key={`${item.created_at}-${index}`}>
-              <span
-                className={`activity-dot activity-dot--${item.severity.toLowerCase()}`}
-              />
-              <div>
-                <strong>{titleCase(item.action)}</strong>
-                <span>{dateTime(item.created_at)}</span>
-              </div>
+        <div className="dialog-activity">
+          <h3 className="dialog-section-heading">Login history</h3>
+          {(state.data?.sessions.length ?? 0) === 0 ? (
+            <p className="muted">No recorded sessions yet.</p>
+          ) : (
+            <div className="activity-list">
+              {state.data?.sessions.map((session, index) => (
+                <div
+                  className="activity-item"
+                  key={session.id ?? `${session.created_at}-${index}`}
+                >
+                  <span
+                    className={`activity-dot activity-dot--${session.status === "ACTIVE" ? "info" : "warning"}`}
+                  />
+                  <div>
+                    <strong>{dateTime(session.created_at)}</strong>
+                    <span>
+                      {renderLoginLocation(
+                        session.login_location_place,
+                        session.login_location_status,
+                      )}
+                    </span>
+                  </div>
+                  <StatusBadge value={session.status} />
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+          <h3 className="dialog-section-heading">Audit activity</h3>
+          {(state.data?.audits.length ?? 0) === 0 ? (
+            <p className="muted">No audit events recorded yet.</p>
+          ) : (
+            <div className="activity-list">
+              {state.data?.audits.map((item, index) => (
+                <div
+                  className="activity-item"
+                  key={`${item.created_at}-${index}`}
+                >
+                  <span
+                    className={`activity-dot activity-dot--${item.severity.toLowerCase()}`}
+                  />
+                  <div>
+                    <strong>{titleCase(item.action)}</strong>
+                    <span>{dateTime(item.created_at)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </Dialog>

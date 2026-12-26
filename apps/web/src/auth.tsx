@@ -14,9 +14,11 @@ import type { AuthUser } from "./types";
 
 interface SessionPayload {
   readonly csrfToken: string;
+  readonly loginLocationPlace?: string | null;
   readonly manualDiscountEnabled?: boolean;
   readonly paymentDefaultMethod?: string;
   readonly preferences: FormattingPreferences;
+  readonly requiresLoginLocation?: boolean;
   readonly user: {
     readonly branchId: string | null;
     readonly fullName?: string;
@@ -29,13 +31,25 @@ interface SessionPayload {
   };
 }
 
+interface SessionLocationPayload {
+  readonly loginLocationCapturedAt: string | null;
+  readonly loginLocationPlace: string | null;
+  readonly requiresLoginLocation: boolean;
+}
+
 interface AuthContextValue {
   readonly loading: boolean;
+  readonly loginLocationPlace?: string | null;
   readonly manualDiscountEnabled: boolean;
   readonly paymentDefaultMethod: string;
+  readonly requiresLoginLocation?: boolean;
   readonly user: AuthUser | null;
   readonly login: (identifier: string, password: string) => Promise<void>;
   readonly logout: () => Promise<void>;
+  readonly recordLoginLocation?: (
+    latitude: number,
+    longitude: number,
+  ) => Promise<string | null>;
   readonly refresh: () => Promise<void>;
 }
 
@@ -71,6 +85,11 @@ function mapSession(payload: SessionPayload): AuthUser {
 
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [loginLocationPlace, setLoginLocationPlace] = useState<string | null>(
+    null,
+  );
+  const [requiresLoginLocation, setRequiresLoginLocation] =
+    useState<boolean>(false);
   const [paymentDefaultMethod, setPaymentDefaultMethod] =
     useState<string>("CASH");
   const [manualDiscountEnabled, setManualDiscountEnabled] =
@@ -81,6 +100,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     try {
       const payload = await api<SessionPayload>("/auth/session");
       setCsrfToken(payload.csrfToken);
+      setLoginLocationPlace(payload.loginLocationPlace ?? null);
+      setRequiresLoginLocation(payload.requiresLoginLocation === true);
       setPaymentDefaultMethod(safePaymentDefaultMethod(payload.paymentDefaultMethod));
       setManualDiscountEnabled(safeManualDiscountEnabled(payload.manualDiscountEnabled));
       configureFormatting(payload.preferences);
@@ -88,6 +109,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) throw error;
       setCsrfToken("");
+      setLoginLocationPlace(null);
+      setRequiresLoginLocation(false);
       setPaymentDefaultMethod("CASH");
       setManualDiscountEnabled(false);
       configureFormatting(null);
@@ -102,8 +125,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       loading,
+      loginLocationPlace,
       manualDiscountEnabled,
       paymentDefaultMethod,
+      requiresLoginLocation,
       user,
       login: async (identifier, password) => {
         const payload = await api<SessionPayload>("/auth/login", {
@@ -111,6 +136,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           method: "POST",
         });
         setCsrfToken(payload.csrfToken);
+        setLoginLocationPlace(payload.loginLocationPlace ?? null);
+        setRequiresLoginLocation(payload.requiresLoginLocation === true);
         setPaymentDefaultMethod(safePaymentDefaultMethod(payload.paymentDefaultMethod));
         setManualDiscountEnabled(safeManualDiscountEnabled(payload.manualDiscountEnabled));
         configureFormatting(payload.preferences);
@@ -119,14 +146,36 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       logout: async () => {
         await api<undefined>("/auth/logout", { method: "POST" });
         setCsrfToken("");
+        setLoginLocationPlace(null);
+        setRequiresLoginLocation(false);
         setPaymentDefaultMethod("CASH");
         setManualDiscountEnabled(false);
         configureFormatting(null);
         setUser(null);
       },
+      recordLoginLocation: async (latitude, longitude) => {
+        const payload = await api<SessionLocationPayload>(
+          "/auth/session/location",
+          {
+            ...jsonBody({ latitude, longitude }),
+            method: "POST",
+          },
+        );
+        setLoginLocationPlace(payload.loginLocationPlace ?? null);
+        setRequiresLoginLocation(payload.requiresLoginLocation === true);
+        return payload.loginLocationPlace ?? null;
+      },
       refresh,
     }),
-    [loading, manualDiscountEnabled, paymentDefaultMethod, refresh, user],
+    [
+      loading,
+      loginLocationPlace,
+      manualDiscountEnabled,
+      paymentDefaultMethod,
+      refresh,
+      requiresLoginLocation,
+      user,
+    ],
   );
 
   return <AuthContext value={value}>{children}</AuthContext>;

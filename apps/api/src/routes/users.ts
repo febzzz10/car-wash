@@ -11,7 +11,11 @@ import { ApiError } from "../http/errors";
 import { requireAdmin, requirePermission } from "../middleware/auth";
 import { hashPassword, passwordPolicyError } from "../security/passwords";
 import { auditStatement, auditStatementIf } from "../services/audit";
+import { loadSettings, stringSetting } from "../services/settings";
+import { addDays, zonedMidnightUtc } from "../services/timezone";
 import type { AppBindings } from "../types";
+
+const loginHistoryDateSchema = z.iso.date();
 
 const permissionSchema = z.enum(PERMISSIONS);
 const createUserSchema = z.object({
@@ -83,7 +87,7 @@ userRoutes.use("*", requireAdmin, requirePermission("users.manage"));
 userRoutes.get("/", async (c) => {
   const auth = c.get("auth");
   const result = await c.env.DB.prepare(
-    "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE organization_id = ? ORDER BY CASE role WHEN 'ADMIN' THEN 0 ELSE 1 END, full_name",
+    "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, last_login_location_place, last_login_location_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE organization_id = ? ORDER BY CASE role WHEN 'ADMIN' THEN 0 ELSE 1 END, full_name",
   )
     .bind(auth.organizationId)
     .all();
@@ -194,10 +198,109 @@ userRoutes.post("/", async (c) => {
   return c.json({ data: created, success: true }, 201);
 });
 
+userRoutes.get("/login-history", async (c) => {
+  const auth = c.get("auth");
+  const rawLimit = Number(c.req.query("limit") ?? "25");
+  const limit =
+    Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 25;
+
+  const roleParam = c.req.query("role") ?? "STAFF";
+  if (roleParam !== "STAFF" && roleParam !== "ALL") {
+    throw new ApiError(422, "VALIDATION_ERROR", "Invalid role filter.");
+  }
+
+  const userIdParam = c.req.query("userId")?.trim() || undefined;
+  if (userIdParam !== undefined) {
+    const targetUser = await c.env.DB.prepare(
+      "SELECT 1 FROM users WHERE id = ? AND organization_id = ?",
+    )
+      .bind(userIdParam, auth.organizationId)
+      .first();
+    if (targetUser === null) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "User not found.");
+    }
+  }
+
+  const fromParam = c.req.query("from")?.trim() || undefined;
+  const toParam = c.req.query("to")?.trim() || undefined;
+  if (
+    (fromParam !== undefined &&
+      !loginHistoryDateSchema.safeParse(fromParam).success) ||
+    (toParam !== undefined &&
+      !loginHistoryDateSchema.safeParse(toParam).success) ||
+    (fromParam !== undefined && toParam !== undefined && fromParam > toParam)
+  ) {
+    throw new ApiError(422, "VALIDATION_ERROR", "Enter a valid date range.");
+  }
+
+  const conditions: string[] = ["s.organization_id = ?"];
+  const params: unknown[] = [auth.organizationId];
+
+  if (roleParam === "STAFF") {
+    conditions.push("u.role = 'STAFF'");
+  }
+  if (userIdParam !== undefined) {
+    conditions.push("s.user_id = ?");
+    params.push(userIdParam);
+  }
+  if (fromParam !== undefined || toParam !== undefined) {
+    const settings = await loadSettings(
+      c.env,
+      auth.organizationId,
+      auth.branchId,
+    );
+    const timeZone = stringSetting(
+      settings,
+      "business.timezone",
+      "Asia/Kolkata",
+    );
+    if (fromParam !== undefined) {
+      conditions.push("s.created_at >= ?");
+      params.push(new Date(zonedMidnightUtc(fromParam, timeZone)).toISOString());
+    }
+    if (toParam !== undefined) {
+      conditions.push("s.created_at < ?");
+      params.push(
+        new Date(zonedMidnightUtc(addDays(toParam, 1), timeZone)).toISOString(),
+      );
+    }
+  }
+
+  params.push(limit);
+  const result = await c.env.DB.prepare(
+    `SELECT
+      s.id AS session_id,
+      s.user_id,
+      u.full_name,
+      u.username,
+      u.employee_code,
+      u.role,
+      s.status,
+      s.login_location_status,
+      s.login_location_place,
+      s.login_location_captured_at,
+      s.created_at,
+      s.last_seen_at,
+      s.expires_at,
+      s.revoked_at
+    FROM user_sessions s
+    INNER JOIN users u
+      ON u.id = s.user_id
+     AND u.organization_id = s.organization_id
+    WHERE ${conditions.join(" AND ")}
+    ORDER BY s.created_at DESC, s.id DESC
+    LIMIT ?`,
+  )
+    .bind(...params)
+    .all();
+
+  return c.json({ data: result.results, success: true });
+});
+
 userRoutes.get("/:id", async (c) => {
   const auth = c.get("auth");
   const user = await c.env.DB.prepare(
-    "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE id = ? AND organization_id = ?",
+    "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, last_login_location_place, last_login_location_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE id = ? AND organization_id = ?",
   )
     .bind(c.req.param("id"), auth.organizationId)
     .first();
@@ -467,7 +570,7 @@ userRoutes.get("/:id/activity", async (c) => {
       .bind(auth.organizationId, c.req.param("id"))
       .all(),
     c.env.DB.prepare(
-      "SELECT id, status, ip_address, user_agent, device_name, created_at, last_seen_at, expires_at, revoked_at, revoked_reason FROM user_sessions WHERE organization_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 100",
+      "SELECT id, status, ip_address, user_agent, device_name, login_location_status, login_location_place, login_location_captured_at, created_at, last_seen_at, expires_at, revoked_at, revoked_reason FROM user_sessions WHERE organization_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 100",
     )
       .bind(auth.organizationId, c.req.param("id"))
       .all(),

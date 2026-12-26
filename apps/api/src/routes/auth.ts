@@ -3,6 +3,7 @@ import { normalizeEmail, normalizePhone } from "@washpro/domain";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
+import { z } from "zod";
 
 import { ApiError } from "../http/errors";
 import { assertAllowedOrigin, clientIp } from "../http/request";
@@ -14,6 +15,9 @@ import {
   verifyPassword,
 } from "../security/passwords";
 import { createCsrfToken, hashSessionToken, sha256 } from "../security/tokens";
+import { auditStatementIf } from "../services/audit";
+import { reverseGeocode } from "../services/geocode";
+import { checkRateLimit, rateLimitKey } from "../services/rate-limit";
 import {
   booleanSetting,
   integerSetting,
@@ -23,8 +27,16 @@ import {
 } from "../services/settings";
 import type { AppBindings } from "../types";
 
+const sessionLocationSchema = z
+  .object({
+    latitude: z.number().finite().min(-90).max(90),
+    longitude: z.number().finite().min(-180).max(180),
+  })
+  .strict();
+
 interface UserRow {
   readonly default_branch_id: string | null;
+  readonly email_normalized: string | null;
   readonly failed_login_count: number;
   readonly full_name: string;
   readonly id: string;
@@ -187,13 +199,14 @@ async function createWashProSession(
   );
   const expiresAt = new Date(issuedAt.getTime() + ttlSeconds * 1000);
   const sessionId = crypto.randomUUID();
+  const loginLocationStatus = user.role === "STAFF" ? "PENDING" : "NOT_REQUIRED";
 
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO user_sessions (
         id, organization_id, user_id, token_hash, status, ip_address,
-        user_agent, created_at, last_seen_at, expires_at
-      ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`,
+        user_agent, login_location_status, created_at, last_seen_at, expires_at
+      ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?)`,
     ).bind(
       sessionId,
       user.organization_id,
@@ -201,12 +214,13 @@ async function createWashProSession(
       tokenHash,
       ipAddress,
       c.req.header("user-agent") ?? null,
+      loginLocationStatus,
       issuedAt.toISOString(),
       issuedAt.toISOString(),
       expiresAt.toISOString(),
     ),
     c.env.DB.prepare(
-      "UPDATE users SET failed_login_count = 0, locked_until = NULL, last_login_at = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+      "UPDATE users SET failed_login_count = 0, locked_until = NULL, last_login_at = ?, last_login_location_place = NULL, last_login_location_at = NULL, updated_at = ?, version = version + 1 WHERE id = ?",
     ).bind(issuedAt.toISOString(), issuedAt.toISOString(), user.id),
     c.env.DB.prepare(
       `INSERT INTO login_attempts (
@@ -235,9 +249,11 @@ async function createWashProSession(
   return {
     csrfToken,
     expiresAt: expiresAt.toISOString(),
+    loginLocationPlace: null,
     manualDiscountEnabled: manualDiscountEnabled(settings),
     paymentDefaultMethod: paymentDefaultMethod(settings),
     preferences: formattingPreferences(settings),
+    requiresLoginLocation: loginLocationStatus === "PENDING",
     user: {
       branchId: user.default_branch_id,
       fullName: user.full_name,
@@ -254,7 +270,6 @@ async function createWashProSession(
 export const publicAuthRoutes = new Hono<AppBindings>();
 
 publicAuthRoutes.post("/login", async (c) => {
-  try {
   assertAllowedOrigin(c);
 
   const body = await c.req.json().catch(() => null);
@@ -275,11 +290,6 @@ publicAuthRoutes.post("/login", async (c) => {
   }
 
   return await handlePbkdf2Login(c, body);
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new ApiError(500, "INTERNAL_ERROR", "Login error: " + msg);
-  }
 });
 
 // ── Static admin login ──
@@ -288,7 +298,6 @@ async function handleStaticAdminLogin(
   c: Context<AppBindings>,
   body: Record<string, unknown>,
 ) {
-  try {
   const suppliedEmail =
     typeof body.identifier === "string"
       ? normalizeEmail(body.identifier)
@@ -339,7 +348,7 @@ async function handleStaticAdminLogin(
   }
 
   const user = await c.env.DB.prepare(
-    `SELECT id, organization_id, default_branch_id, full_name, username,
+    `SELECT id, organization_id, default_branch_id, full_name, username, email_normalized,
       password_hash, role, status, permissions_json, failed_login_count, locked_until
     FROM users
     WHERE email_normalized = ?
@@ -388,10 +397,6 @@ async function handleStaticAdminLogin(
 
   const session = await createWashProSession(c, user, identifier, ipAddress);
   return c.json({ data: session, success: true });
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    throw new ApiError(500, "INTERNAL_ERROR", "Auth error: " + (err instanceof Error ? err.message : String(err)));
-  }
 }
 
 // ── Hybrid login (static admin + database staff) ──
@@ -437,7 +442,7 @@ async function handlePbkdf2Login(
     ipAddress,
   );
   const user = await c.env.DB.prepare(
-    `SELECT id, organization_id, default_branch_id, full_name, username,
+    `SELECT id, organization_id, default_branch_id, full_name, username, email_normalized,
       password_hash, role, status, permissions_json, failed_login_count, locked_until
     FROM users
     WHERE username_normalized = ?
@@ -453,13 +458,22 @@ async function handlePbkdf2Login(
     )
     .first() as UserRow | null;
 
-  const validPassword = await verifyPassword(
-    parsed.data.password,
-    c.env.SESSION_PEPPER,
-    user?.password_hash ?? dummyHash,
-  );
+  const isReservedStaticAdmin =
+    isHybridAdminStaffMode(c.env) &&
+    user !== null &&
+    user.role === "ADMIN" &&
+    user.email_normalized !== null &&
+    user.email_normalized === normalizeEmail(c.env.ADMIN_LOGIN_EMAIL);
 
-  if (user === null || !validPassword) {
+  const validPassword =
+    !isReservedStaticAdmin &&
+    (await verifyPassword(
+      parsed.data.password,
+      c.env.SESSION_PEPPER,
+      user?.password_hash ?? dummyHash,
+    ));
+
+  if (user === null || isReservedStaticAdmin || !validPassword) {
     await incrementLoginRateLimit(c.env, rateLimitKey);
     await recordAttempt(c.env, {
       failureReason: "INVALID_CREDENTIALS",
@@ -531,9 +545,12 @@ protectedAuthRoutes.get("/session", async (c) => {
   return c.json({
     data: {
       csrfToken,
+      loginLocationPlace: auth.loginLocationPlace ?? null,
       manualDiscountEnabled: manualDiscountEnabled(settings),
       paymentDefaultMethod: paymentDefaultMethod(settings),
       preferences: formattingPreferences(settings),
+      requiresLoginLocation:
+        auth.role === "STAFF" && auth.loginLocationStatus === "PENDING",
       user: {
         branchId: auth.branchId,
         fullName: auth.userName,
@@ -542,6 +559,184 @@ protectedAuthRoutes.get("/session", async (c) => {
         role: auth.role,
         username: auth.userName,
       },
+    },
+    success: true,
+  });
+});
+
+interface SessionLocationRow {
+  readonly login_location_captured_at: string | null;
+  readonly login_location_place: string | null;
+  readonly login_location_status: string;
+}
+
+protectedAuthRoutes.post("/session/location", async (c) => {
+  const auth = c.get("auth");
+  if (auth.role !== "STAFF") {
+    throw new ApiError(
+      403,
+      "AUTH_PERMISSION_DENIED",
+      "Login location check-in applies only to staff sessions.",
+    );
+  }
+
+  const raw: unknown = await c.req.json().catch(() => null);
+  const parsed = sessionLocationSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError(
+      422,
+      "VALIDATION_ERROR",
+      "Provide valid latitude and longitude.",
+    );
+  }
+
+  const current = (await c.env.DB.prepare(
+    `SELECT login_location_status, login_location_place, login_location_captured_at
+     FROM user_sessions
+     WHERE id = ? AND user_id = ? AND organization_id = ? AND status = 'ACTIVE'`,
+  )
+    .bind(auth.sessionId, auth.userId, auth.organizationId)
+    .first()) as SessionLocationRow | null;
+
+  if (current === null) {
+    throw new ApiError(401, "AUTH_SESSION_EXPIRED", "Your session has expired.");
+  }
+
+  if (current.login_location_status === "CAPTURED") {
+    return c.json({
+      data: {
+        loginLocationCapturedAt: current.login_location_captured_at,
+        loginLocationPlace: current.login_location_place,
+        requiresLoginLocation: false,
+      },
+      success: true,
+    });
+  }
+
+  if (current.login_location_status !== "PENDING") {
+    throw new ApiError(
+      409,
+      "RESOURCE_CONFLICT",
+      "Login location cannot be updated for this session.",
+    );
+  }
+
+  const ip = clientIp(c);
+  const rlKey = await rateLimitKey(auth.userId, ip);
+  const { allowed } = await checkRateLimit(c.env, rlKey, 10, 600, 3);
+  if (!allowed) {
+    throw new ApiError(
+      429,
+      "GEOCODE_RATE_LIMITED",
+      "Too many location requests. Try again later.",
+    );
+  }
+
+  const place = await reverseGeocode(
+    c.env,
+    parsed.data.latitude,
+    parsed.data.longitude,
+  );
+  if (place === null) {
+    throw new ApiError(
+      502,
+      "GEOCODING_UNAVAILABLE",
+      "Unable to identify the current place. Please try again.",
+    );
+  }
+
+  const capturedAt = new Date().toISOString();
+  const batchResults = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE user_sessions
+       SET login_location_status = 'CAPTURED',
+           login_location_place = ?,
+           login_location_captured_at = ?,
+           last_seen_at = ?
+       WHERE id = ? AND user_id = ? AND organization_id = ?
+         AND status = 'ACTIVE' AND login_location_status = 'PENDING'`,
+    ).bind(
+      place,
+      capturedAt,
+      capturedAt,
+      auth.sessionId,
+      auth.userId,
+      auth.organizationId,
+    ),
+    c.env.DB.prepare(
+      `UPDATE users
+       SET last_login_location_place = ?,
+           last_login_location_at = ?,
+           updated_at = ?
+       WHERE id = ? AND organization_id = ?
+         AND EXISTS (
+           SELECT 1 FROM user_sessions
+           WHERE id = ? AND user_id = ? AND organization_id = ?
+             AND login_location_status = 'CAPTURED'
+             AND login_location_captured_at = ?
+         )`,
+    ).bind(
+      place,
+      capturedAt,
+      capturedAt,
+      auth.userId,
+      auth.organizationId,
+      auth.sessionId,
+      auth.userId,
+      auth.organizationId,
+      capturedAt,
+    ),
+    auditStatementIf(
+      c.env,
+      {
+        action: "STAFF_LOGIN_LOCATION_CAPTURED",
+        auth,
+        ipAddress: ip,
+        next: {
+          loginLocationCapturedAt: capturedAt,
+          loginLocationPlace: place,
+        },
+        recordId: auth.sessionId,
+        recordType: "USER_SESSION",
+        requestId: c.get("requestId"),
+        severity: "INFO",
+        userAgent: c.req.header("user-agent") ?? null,
+      },
+      "EXISTS (SELECT 1 FROM user_sessions WHERE id = ? AND user_id = ? AND organization_id = ? AND login_location_status = 'CAPTURED' AND login_location_captured_at = ?)",
+      [auth.sessionId, auth.userId, auth.organizationId, capturedAt],
+    ),
+  ]);
+
+  if ((batchResults[0]?.meta.changes ?? 0) === 0) {
+    const reread = (await c.env.DB.prepare(
+      `SELECT login_location_status, login_location_place, login_location_captured_at
+       FROM user_sessions
+       WHERE id = ? AND user_id = ? AND organization_id = ? AND status = 'ACTIVE'`,
+    )
+      .bind(auth.sessionId, auth.userId, auth.organizationId)
+      .first()) as SessionLocationRow | null;
+    if (reread?.login_location_status === "CAPTURED") {
+      return c.json({
+        data: {
+          loginLocationCapturedAt: reread.login_location_captured_at,
+          loginLocationPlace: reread.login_location_place,
+          requiresLoginLocation: false,
+        },
+        success: true,
+      });
+    }
+    throw new ApiError(
+      409,
+      "RESOURCE_CONFLICT",
+      "Login location could not be recorded for this session.",
+    );
+  }
+
+  return c.json({
+    data: {
+      loginLocationCapturedAt: capturedAt,
+      loginLocationPlace: place,
+      requiresLoginLocation: false,
     },
     success: true,
   });

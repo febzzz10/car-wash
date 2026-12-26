@@ -4,6 +4,7 @@ import {
   Car,
   CircleDollarSign,
   Clock3,
+  MapPin,
   Pause,
   ReceiptText,
   Sparkles,
@@ -42,6 +43,15 @@ interface ActivityRecord {
   readonly record_type: string;
   readonly severity: string;
 }
+interface StaffLoginSummaryRecord {
+  readonly created_at: string;
+  readonly full_name: string;
+  readonly login_location_place?: string | null;
+  readonly login_location_status: string;
+  readonly session_id: string;
+  readonly status: string;
+  readonly username: string;
+}
 
 export default function DashboardPage() {
   const { user } = useAuth();
@@ -53,6 +63,10 @@ export default function DashboardPage() {
   );
   const activity = useApiData<readonly ActivityRecord[]>(
     "/dashboard/activity",
+    admin,
+  );
+  const staffLogins = useApiData<readonly StaffLoginSummaryRecord[]>(
+    "/users/login-history?limit=6",
     admin,
   );
   const jobs = useApiData<readonly WashJobRecord[]>("/wash-jobs");
@@ -236,6 +250,60 @@ export default function DashboardPage() {
           )}
         </Card>
       </div>
+      {admin ? (
+        <Card className="staff-logins-card">
+          <div className="card-heading">
+            <div>
+              <p className="eyebrow">Check-ins</p>
+              <h2>Staff logins</h2>
+            </div>
+            <Link to="/staff">
+              View all <ArrowRight size={16} />
+            </Link>
+          </div>
+          {staffLogins.loading ? (
+            <SkeletonRows count={3} />
+          ) : staffLogins.error !== null ? (
+            <ErrorState
+              message={staffLogins.error}
+              onRetry={staffLogins.reload}
+            />
+          ) : (staffLogins.data?.length ?? 0) === 0 ? (
+            <EmptyState
+              icon={MapPin}
+              message="Recent staff login locations and times will appear here."
+              title="No staff logins yet"
+            />
+          ) : (
+            <div className="activity-list">
+              {staffLogins.data?.map((entry) => (
+                <div className="activity-item" key={entry.session_id}>
+                  <span
+                    className={`activity-dot activity-dot--${entry.status === "ACTIVE" ? "info" : "warning"}`}
+                  />
+                  <div>
+                    <strong>{entry.full_name}</strong>
+                    <span>
+                      {entry.login_location_place ? (
+                        <span className="location-cell">
+                          <MapPin aria-hidden="true" size={13} />
+                          <span>{entry.login_location_place}</span>
+                        </span>
+                      ) : entry.login_location_status === "PENDING" ? (
+                        "Pending check-in"
+                      ) : (
+                        "Not recorded"
+                      )}{" "}
+                      · {dateTime(entry.created_at)}
+                    </span>
+                  </div>
+                  <StatusBadge value={entry.status} />
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      ) : null}
     </>
   );
 }

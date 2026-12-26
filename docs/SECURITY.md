@@ -145,6 +145,14 @@ The `assertNotLastAdmin()` function prevents disabling or demoting the last acti
 - Org scoping is enforced server-side; invoices outside the session organization return 404 without revealing existence
 - No new secrets, vars, or Cloudflare resources are required; no outbound calls are made — wa.me is opened client-side in a new tab (`rel="noopener noreferrer"`)
 
+## Staff login location capture
+
+- New `STAFF` sessions start with `login_location_status = 'PENDING'` and clear any stale `users.last_login_location_place` / `last_login_location_at` so an old location is never paired with a new login timestamp; `ADMIN` sessions use `'NOT_REQUIRED'`.
+- `POST /api/v1/auth/session/location` requires session auth + CSRF, works for any `STAFF` user regardless of `wash_jobs.create` permission, rejects non-STAFF callers with `403`, and strictly validates `{ latitude, longitude }` without echoing coordinates in error responses.
+- Coordinates are reverse-geocoded server-side via `reverseGeocode()` (KV-cached, rate-limited per hashed user+IP identity). Raw latitude/longitude coordinates are never stored in D1 (`user_sessions`, `users`, `audit_logs`) — only the readable place name and server timestamp are persisted.
+- Once captured (`CAPTURED`), the session's login location is immutable; subsequent calls return the recorded location without overwriting it.
+- Admin login history (`GET /api/v1/users/login-history`) requires `requireAdmin` + `requirePermission("users.manage")` and is strictly scoped to the session organization.
+
 ## Reporting security issues
 
 Security-sensitive changes must be reviewed against this document before deployment. Any weakening of these rules requires explicit approval and an entry in `DECISIONS.md`.

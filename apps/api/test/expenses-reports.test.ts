@@ -317,4 +317,56 @@ describe("expenses and reporting", () => {
     );
     expect(response.status).toBe(422);
   });
+
+  it("buckets early-morning IST payments into the business-local day for summary, profit, and revenue reports", async () => {
+    const authHeaders = await headers();
+    // 2026-07-22T20:00:00.000Z == 2026-07-23 01:30:00 IST (UTC+5:30)
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO business_settings (id, organization_id, setting_key, value_type, value_text, updated_at) VALUES ('tz-report', 'org-report', 'business.timezone', 'STRING', 'Asia/Kolkata', ?)",
+      ).bind(timestamp),
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO customers (id, organization_id, home_branch_id, full_name, name_search, phone, phone_normalized, registered_at, created_at, updated_at) VALUES ('cust-tz-report', 'org-report', 'branch-report', 'TZ Customer', 'tz customer', '9876543999', '+919876543999', ?, ?, ?)",
+      ).bind(timestamp, timestamp, timestamp),
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO vehicle_types (id, organization_id, code, name, created_at, updated_at) VALUES ('vt-tz-report', 'org-report', 'FOUR_WHEELER', 'Four Wheeler', ?, ?)",
+      ).bind(timestamp, timestamp),
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO vehicles (id, organization_id, customer_id, vehicle_type_id, registration_number, registration_normalized, created_at, updated_at) VALUES ('veh-tz-report', 'org-report', 'cust-tz-report', 'vt-tz-report', 'KL 01 TZ 0001', 'KL01TZ0001', ?, ?)",
+      ).bind(timestamp, timestamp),
+      env.DB.prepare(
+        "INSERT INTO wash_jobs (id, organization_id, branch_id, job_reference, customer_id, vehicle_id, assigned_user_id, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, vehicle_type_name_snapshot, status, payment_status, subtotal_minor, total_discount_minor, taxable_amount_minor, tax_minor, total_amount_minor, paid_amount_minor, refunded_amount_minor, balance_minor, created_by_user_id, created_at, updated_at) VALUES ('job-tz-report', 'org-report', 'branch-report', 'WJ-TZ-001', 'cust-tz-report', 'veh-tz-report', 'admin-report', 'TZ Customer', '9876543999', 'KL 01 TZ 0001', 'Four Wheeler', 'COMPLETED', 'PAID', 50000, 0, 50000, 0, 50000, 50000, 0, 0, 'admin-report', '2026-07-22T19:30:00.000Z', '2026-07-22T20:00:00.000Z')",
+      ),
+      env.DB.prepare(
+        "INSERT INTO payments (id, organization_id, branch_id, wash_job_id, transaction_type, amount_minor, payment_method, status, paid_at, received_by_user_id, idempotency_key, created_at) VALUES ('pay-tz-report', 'org-report', 'branch-report', 'job-tz-report', 'PAYMENT', 50000, 'UPI', 'SUCCESS', '2026-07-22T20:00:00.000Z', 'admin-report', 'pay-tz-report-idem-0001', '2026-07-22T20:00:00.000Z')",
+      ),
+    ]);
+
+    const prevDay = await app.request(
+      "/api/v1/reports/profit?from=2026-07-22&to=2026-07-22",
+      { headers: authHeaders },
+      env,
+    );
+    expect(await prevDay.json()).toMatchObject({
+      data: { revenueMinor: 0 },
+    });
+
+    const localDay = await app.request(
+      "/api/v1/reports/profit?from=2026-07-23&to=2026-07-23",
+      { headers: authHeaders },
+      env,
+    );
+    expect(await localDay.json()).toMatchObject({
+      data: { revenueMinor: 50000 },
+    });
+
+    const revReport = await app.request(
+      "/api/v1/reports/revenue?from=2026-07-22&to=2026-07-23",
+      { headers: authHeaders },
+      env,
+    );
+    expect(await revReport.json()).toMatchObject({
+      data: [{ financial_date: "2026-07-23", revenue_minor: 50000 }],
+    });
+  });
 });

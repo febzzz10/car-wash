@@ -12,6 +12,7 @@ import {
   SkeletonRows,
   StatusBadge,
 } from "../components/ui";
+import { useCursorPagination } from "../hooks/use-cursor-pagination";
 import { api } from "../lib/api";
 import { dateTime, money } from "../lib/format";
 import type { InvoiceListPayload, InvoiceRecord } from "../types";
@@ -25,31 +26,28 @@ function invoicesPath(search: string, limit: number, cursor: string): string {
 
 export default function InvoicesPage() {
   const [search, setSearch] = useState("");
-  const [limit, setLimit] = useState(DEFAULT_PAGE_SIZE);
-  const [page, setPage] = useState(1);
-  const [cursorHistory, setCursorHistory] = useState<readonly string[]>([""]);
+  const pagination = useCursorPagination(DEFAULT_PAGE_SIZE);
+  const {
+    cursor,
+    goNext: pageNext,
+    goPrevious: pagePrevious,
+    hasNext,
+    limit,
+    page,
+    resetPagination,
+    setPageInfo,
+  } = pagination;
   const [invoices, setInvoices] = useState<readonly InvoiceRecord[] | null>(
     null,
   );
-  const [hasNext, setHasNext] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [paging, setPaging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
 
-  function resetPagination(nextLimit?: number) {
-    setPage(1);
-    setCursorHistory([""]);
-    setHasNext(false);
-    setNextCursor(null);
-    if (nextLimit !== undefined) setLimit(nextLimit);
-  }
-
   useEffect(() => {
     let active = true;
-    const cursor = cursorHistory[page - 1] ?? "";
     if (cursor === "") {
       setLoading(true);
       setError(null);
@@ -60,8 +58,7 @@ export default function InvoicesPage() {
       .then((body) => {
         if (!active) return;
         setInvoices(body.invoices);
-        setHasNext(body.pagination.hasNext);
-        setNextCursor(body.pagination.nextCursor);
+        setPageInfo(body.pagination.hasNext, body.pagination.nextCursor);
       })
       .catch((reason: unknown) => {
         if (!active) return;
@@ -79,18 +76,17 @@ export default function InvoicesPage() {
     return () => {
       active = false;
     };
-  }, [cursorHistory, limit, page, revision, search]);
+  }, [cursor, limit, revision, search, setPageInfo]);
 
   const goNext = useCallback(() => {
-    if (nextCursor === null || paging) return;
-    setCursorHistory((prev) => [...prev, nextCursor]);
-    setPage((prev) => prev + 1);
-  }, [nextCursor, paging]);
+    if (paging) return;
+    pageNext();
+  }, [pageNext, paging]);
 
   const goPrevious = useCallback(() => {
-    if (page <= 1 || paging) return;
-    setPage((prev) => prev - 1);
-  }, [page, paging]);
+    if (paging) return;
+    pagePrevious();
+  }, [pagePrevious, paging]);
 
   return (
     <>

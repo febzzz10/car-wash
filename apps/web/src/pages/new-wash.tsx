@@ -47,7 +47,6 @@ import type {
   CustomerRecord,
   ServicePriceRecord,
   ServiceRecord,
-  VehicleListPayload,
   VehicleRecord,
   VehicleTypeRecord,
 } from "../types";
@@ -137,7 +136,9 @@ export default function NewWashPage() {
   const staff = useApiData<readonly StaffRecord[]>(
     "/wash-jobs/assignable-users",
   );
-  const vehicles = useApiData<VehicleListPayload>("/vehicles?limit=50");
+  const selectedCustomerDetail = useApiData<{
+    readonly vehicles: readonly VehicleRecord[];
+  }>(`/customers/${customerId}`, customerId !== "");
   const services = useApiData<ServicePayload>("/services");
   const vehicleWashCard = useApiData<{
     readonly progress: WashCardProgressDto | null;
@@ -192,8 +193,8 @@ export default function NewWashPage() {
   useEffect(() => {
     if (customerId === "") setExplicitCustomer(null);
   }, [customerId]);
-  const availableVehicles = (vehicles.data?.vehicles ?? []).filter(
-    (item) => item.customer_id === customerId && item.status === "ACTIVE",
+  const availableVehicles = (selectedCustomerDetail.data?.vehicles ?? []).filter(
+    (item) => item.status === "ACTIVE",
   );
   const selectedVehicle = availableVehicles.find(
     (item) => item.id === vehicleId,
@@ -418,7 +419,7 @@ export default function NewWashPage() {
                   <Plus size={17} /> Add vehicle
                 </Button>
               </div>
-              {vehicles.loading ? (
+              {selectedCustomerDetail.loading ? (
                 <SkeletonRows />
               ) : availableVehicles.length === 0 ? (
                 <EmptyState
@@ -673,7 +674,7 @@ export default function NewWashPage() {
         onCreated={(vehicle) => {
           setVehicleId(vehicle.id);
           setVehicleDialog(false);
-          vehicles.reload();
+          selectedCustomerDetail.reload();
         }}
         open={vehicleDialog}
       />

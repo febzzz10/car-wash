@@ -1,4 +1,8 @@
 import {
+  calculateTimer,
+  type TimerEventInput,
+} from "@washpro/domain";
+import {
   ArrowLeft,
   Camera,
   Clock3,
@@ -93,32 +97,24 @@ export function liveTimer(
   events: TimerPayload["events"],
   now: number,
 ): { readonly active: number; readonly paused: number } {
-  let active = 0;
-  let paused = 0;
-  let activeFrom: number | null = null;
-  let pausedFrom: number | null = null;
-  for (const event of events) {
-    const at = Date.parse(event.event_at);
-    if (event.event_type === "START" || event.event_type === "RESUME") {
-      activeFrom = at;
-      pausedFrom = null;
-    } else if (event.event_type === "PAUSE" && activeFrom !== null) {
-      active += Math.max(0, at - activeFrom);
-      activeFrom = null;
-      pausedFrom = at;
-    } else if (event.event_type === "END") {
-      if (activeFrom !== null) active += Math.max(0, at - activeFrom);
-      if (pausedFrom !== null) paused += Math.max(0, at - pausedFrom);
-      activeFrom = null;
-      pausedFrom = null;
-    }
+  if (events.length === 0) return { active: 0, paused: 0 };
+  const mapped: TimerEventInput[] = events.map((event) => ({
+    at: event.event_at,
+    type: event.event_type,
+  }));
+  const lastMs = Math.max(
+    ...events.map((event) => {
+      const parsed = Date.parse(event.event_at);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }),
+  );
+  const effectiveNow = new Date(Math.max(now, lastMs)).toISOString();
+  try {
+    const result = calculateTimer(mapped, effectiveNow);
+    return { active: result.activeSeconds, paused: result.pausedSeconds };
+  } catch {
+    return { active: 0, paused: 0 };
   }
-  if (activeFrom !== null) active += Math.max(0, now - activeFrom);
-  if (pausedFrom !== null) paused += Math.max(0, now - pausedFrom);
-  return {
-    active: Math.floor(active / 1000),
-    paused: Math.floor(paused / 1000),
-  };
 }
 
 export default function WashJobDetailPage() {
@@ -141,13 +137,15 @@ export default function WashJobDetailPage() {
     return () => window.clearInterval(handle);
   }, []);
   const timerSyncRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const jobStatus = job.data?.status;
+  const reloadJob = job.reload;
+  const reloadTimer = timer.reload;
   useEffect(() => {
-    const isTerminal =
-      job.data?.status === "COMPLETED" || job.data?.status === "CANCELLED";
+    const isTerminal = jobStatus === "COMPLETED" || jobStatus === "CANCELLED";
     const sync = () => {
       if (document.hidden) return;
-      job.reload();
-      timer.reload();
+      reloadJob();
+      reloadTimer();
     };
     const refresh = () => {
       if (document.visibilityState === "visible") sync();
@@ -167,7 +165,7 @@ export default function WashJobDetailPage() {
         timerSyncRef.current = null;
       }
     };
-  }, [id, job, timer]);
+  }, [id, jobStatus, reloadJob, reloadTimer]);
   const elapsed = useMemo(
     () => liveTimer(timer.data?.events ?? [], now),
     [now, timer.data],

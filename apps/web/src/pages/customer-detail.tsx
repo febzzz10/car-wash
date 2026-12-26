@@ -82,7 +82,8 @@ interface HistoryPayload {
     readonly created_at: string;
     readonly friend_discount_minor: number;
     readonly id: string;
-    readonly referrer_reward_minor: number;
+    readonly referrer_reward_minor?: number | null;
+    readonly reward_amount_minor?: number | null;
     readonly status: string;
   }[];
 }
@@ -364,7 +365,12 @@ export default function CustomerDetailPage() {
                       <span>
                         <StatusBadge value={referral.status} />
                         <strong>
-                          Reward {money(referral.referrer_reward_minor)}
+                          Reward{" "}
+                          {money(
+                            referral.reward_amount_minor ??
+                              referral.referrer_reward_minor ??
+                              0,
+                          )}
                         </strong>
                       </span>
                     </div>

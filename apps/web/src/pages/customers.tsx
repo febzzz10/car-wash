@@ -23,6 +23,7 @@ import {
 } from "../components/ui";
 import { useToast } from "../components/toast";
 import { useAuth } from "../auth";
+import { useCursorPagination } from "../hooks/use-cursor-pagination";
 import { useMaskedPhone } from "../hooks/use-masked-phone";
 import { api, jsonBody } from "../lib/api";
 import { dateTime, money } from "../lib/format";
@@ -46,14 +47,20 @@ export default function CustomersPage() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("ACTIVE");
   const [dialog, setDialog] = useState(false);
-  const [limit, setLimit] = useState(DEFAULT_PAGE_SIZE);
-  const [page, setPage] = useState(1);
-  const [cursorHistory, setCursorHistory] = useState<readonly string[]>([""]);
+  const pagination = useCursorPagination(DEFAULT_PAGE_SIZE);
+  const {
+    cursor,
+    goNext: pageNext,
+    goPrevious: pagePrevious,
+    hasNext,
+    limit,
+    page,
+    resetPagination,
+    setPageInfo,
+  } = pagination;
   const [customers, setCustomers] = useState<
     readonly CustomerRecord[] | null
   >(null);
-  const [hasNext, setHasNext] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [paging, setPaging] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,26 +71,16 @@ export default function CustomersPage() {
   const enabled = !searchRequired;
   const reload = useCallback(() => setRevision((value) => value + 1), []);
 
-  function resetPagination(nextLimit?: number) {
-    setPage(1);
-    setCursorHistory([""]);
-    setHasNext(false);
-    setNextCursor(null);
-    if (nextLimit !== undefined) setLimit(nextLimit);
-  }
-
   useEffect(() => {
     if (!enabled) {
       setCustomers(null);
       setLoading(false);
       setPaging(false);
       setError(null);
-      setHasNext(false);
-      setNextCursor(null);
+      setPageInfo(false, null);
       return;
     }
     let active = true;
-    const cursor = cursorHistory[page - 1] ?? "";
     if (cursor === "") {
       setLoading(true);
       setError(null);
@@ -96,8 +93,7 @@ export default function CustomersPage() {
       .then((body) => {
         if (!active) return;
         setCustomers(body.customers);
-        setHasNext(body.pagination.hasNext);
-        setNextCursor(body.pagination.nextCursor);
+        setPageInfo(body.pagination.hasNext, body.pagination.nextCursor);
       })
       .catch((reason: unknown) => {
         if (!active) return;
@@ -115,18 +111,17 @@ export default function CustomersPage() {
     return () => {
       active = false;
     };
-  }, [cursorHistory, enabled, limit, page, revision, search, status]);
+  }, [cursor, enabled, limit, revision, search, setPageInfo, status]);
 
   const goNext = useCallback(() => {
-    if (nextCursor === null || paging) return;
-    setCursorHistory((prev) => [...prev, nextCursor]);
-    setPage((prev) => prev + 1);
-  }, [nextCursor, paging]);
+    if (paging) return;
+    pageNext();
+  }, [pageNext, paging]);
 
   const goPrevious = useCallback(() => {
-    if (page <= 1 || paging) return;
-    setPage((prev) => prev - 1);
-  }, [page, paging]);
+    if (paging) return;
+    pagePrevious();
+  }, [pagePrevious, paging]);
 
   return (
     <>

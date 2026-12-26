@@ -54,7 +54,7 @@ describe("liveTimer", () => {
       now,
     );
     expect(result.active).toBe(900);
-    expect(result.paused).toBe(0);
+    expect(result.paused).toBe(300);
   });
 
   it("reports paused duration when currently paused", () => {
@@ -105,7 +105,7 @@ describe("liveTimer", () => {
       now,
     );
     expect(result.active).toBe(1200);
-    expect(result.paused).toBe(0);
+    expect(result.paused).toBe(600);
   });
 });
 

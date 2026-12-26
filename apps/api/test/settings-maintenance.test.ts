@@ -76,4 +76,38 @@ describe("settings and scheduled retention", () => {
       ).first("count"),
     ).toBe(0);
   });
+
+  it("deletes expired photos even when more than 500 newer photos exist", async () => {
+    await env.DB.prepare(
+      "INSERT INTO business_settings (id, organization_id, setting_key, value_type, value_text, updated_at) VALUES ('photo-ret-30', 'org-settings', 'privacy.photo_retention_days', 'INTEGER', '30', ?)",
+    )
+      .bind(now)
+      .run();
+
+    // Insert 1 expired photo (60 days old)
+    await env.DB.prepare(
+      "INSERT INTO file_assets (id, organization_id, branch_id, bucket_name, object_key, mime_type, size_bytes, asset_type, access_level, upload_status, uploaded_by_user_id, created_at, ready_at) VALUES ('expired-photo-1', 'org-settings', 'branch-settings', 'UPLOADS', 'org-settings/expired-1.jpg', 'image/jpeg', 4, 'VEHICLE_LIVE_PHOTO', 'PRIVATE', 'READY', 'admin-settings', '2026-05-01T00:00:00.000Z', '2026-05-01T00:00:00.000Z')",
+    ).run();
+
+    // Insert 505 newer photos (2 days old) in batches
+    const recentInserts = Array.from({ length: 505 }, (_, i) =>
+      env.DB.prepare(
+        "INSERT INTO file_assets (id, organization_id, branch_id, bucket_name, object_key, mime_type, size_bytes, asset_type, access_level, upload_status, uploaded_by_user_id, created_at, ready_at) VALUES (?, 'org-settings', 'branch-settings', 'UPLOADS', ?, 'image/jpeg', 4, 'VEHICLE_LIVE_PHOTO', 'PRIVATE', 'READY', 'admin-settings', '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z')",
+      ).bind(`recent-photo-${i}`, `org-settings/recent-${i}.jpg`),
+    );
+    for (let i = 0; i < recentInserts.length; i += 100) {
+      await env.DB.batch(recentInserts.slice(i, i + 100));
+    }
+
+    await runScheduledMaintenance(env as unknown as Env, new Date(now));
+
+    const expiredStatus = await env.DB.prepare(
+      "SELECT upload_status FROM file_assets WHERE id = 'expired-photo-1'",
+    ).first<string>("upload_status");
+    expect(expiredStatus).toBe("DELETED");
+    const recentCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM file_assets WHERE id LIKE 'recent-photo-%' AND upload_status = 'READY'",
+    ).first<number>("count");
+    expect(recentCount).toBe(505);
+  });
 });

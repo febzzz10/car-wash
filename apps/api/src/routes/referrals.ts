@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { ApiError } from "../http/errors";
 import { requireAdmin, requirePermission } from "../middleware/auth";
-import { auditStatement } from "../services/audit";
+import { auditStatement, auditStatementIf } from "../services/audit";
 import type { AppBindings } from "../types";
 
 const codePatchSchema = z.object({
@@ -150,42 +150,77 @@ referralRoutes.post("/rewards/:id/adjust", async (c) => {
       "Only unreserved rewards can be adjusted.",
     );
   const now = new Date().toISOString();
+  const txnId = crypto.randomUUID();
+  const guardId = `reward:${reward.id}:v${reward.version}`;
   const balance = reward.remaining_amount_minor + parsed.data.amountMinor;
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      "UPDATE referral_rewards SET status = 'AVAILABLE', original_amount_minor = original_amount_minor + ?, remaining_amount_minor = remaining_amount_minor + ?, available_from = COALESCE(available_from, ?), updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ? AND status IN ('PENDING', 'AVAILABLE')",
-    ).bind(
-      parsed.data.amountMinor,
-      parsed.data.amountMinor,
-      now,
-      now,
-      reward.id,
-      auth.organizationId,
-      reward.version,
-    ),
-    c.env.DB.prepare(
-      "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, transaction_type, amount_minor, balance_after_minor, reason, performed_by_user_id, created_at) VALUES (?, ?, ?, 'ADMIN_ADJUSTMENT', ?, ?, ?, ?, ?)",
-    ).bind(
-      crypto.randomUUID(),
-      reward.id,
-      reward.customer_id,
-      parsed.data.amountMinor,
-      balance,
-      parsed.data.reason,
-      auth.userId,
-      now,
-    ),
-    auditStatement(c.env, {
-      action: "REFERRAL_REWARD_ADJUSTED",
-      auth,
-      next: { amountMinor: parsed.data.amountMinor, balance },
-      reason: parsed.data.reason,
-      recordId: reward.id,
-      recordType: "REFERRAL_REWARD",
-      requestId: c.get("requestId"),
-      severity: "CRITICAL",
-    }),
-  ]);
+  let results: D1Result[];
+  try {
+    results = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at)
+         SELECT ?, 'REWARD_CAS', CASE WHEN EXISTS (
+           SELECT 1 FROM referral_rewards
+           WHERE id = ? AND organization_id = ? AND version = ? AND status IN ('PENDING', 'AVAILABLE')
+         ) THEN 1 ELSE 0 END, ?`,
+      ).bind(guardId, reward.id, auth.organizationId, reward.version, now),
+      c.env.DB.prepare(
+        "UPDATE referral_rewards SET status = 'AVAILABLE', original_amount_minor = original_amount_minor + ?, remaining_amount_minor = remaining_amount_minor + ?, available_from = COALESCE(available_from, ?), updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ? AND status IN ('PENDING', 'AVAILABLE')",
+      ).bind(
+        parsed.data.amountMinor,
+        parsed.data.amountMinor,
+        now,
+        now,
+        reward.id,
+        auth.organizationId,
+        reward.version,
+      ),
+      c.env.DB.prepare(
+        "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, transaction_type, amount_minor, balance_after_minor, reason, performed_by_user_id, created_at) VALUES (?, ?, ?, 'ADMIN_ADJUSTMENT', ?, ?, ?, ?, ?)",
+      ).bind(
+        txnId,
+        reward.id,
+        reward.customer_id,
+        parsed.data.amountMinor,
+        balance,
+        parsed.data.reason,
+        auth.userId,
+        now,
+      ),
+      auditStatementIf(
+        c.env,
+        {
+          action: "REFERRAL_REWARD_ADJUSTED",
+          auth,
+          next: { amountMinor: parsed.data.amountMinor, balance },
+          reason: parsed.data.reason,
+          recordId: reward.id,
+          recordType: "REFERRAL_REWARD",
+          requestId: c.get("requestId"),
+          severity: "CRITICAL",
+        },
+        "EXISTS (SELECT 1 FROM referral_reward_transactions WHERE id = ?)",
+        [txnId],
+      ),
+    ]);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /UNIQUE|CHECK|SQLITE_CONSTRAINT/iu.test(error.message)
+    ) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "The reward changed on another device.",
+      );
+    }
+    throw error;
+  }
+  if ((results[1]?.meta.changes ?? 0) === 0)
+    throw new ApiError(
+      409,
+      "RESOURCE_CONFLICT",
+      "The reward changed on another device.",
+    );
   return c.json({
     data: await c.env.DB.prepare("SELECT * FROM referral_rewards WHERE id = ?")
       .bind(reward.id)
@@ -223,37 +258,72 @@ referralRoutes.post("/rewards/:id/cancel", async (c) => {
       "Reserved or used rewards cannot be cancelled.",
     );
   const now = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      "UPDATE referral_rewards SET status = 'CANCELLED', remaining_amount_minor = 0, cancelled_at = ?, cancellation_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ? AND status IN ('PENDING', 'AVAILABLE')",
-    ).bind(
-      now,
-      parsed.data.reason,
-      now,
-      reward.id,
-      auth.organizationId,
-      reward.version,
-    ),
-    c.env.DB.prepare(
-      "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, transaction_type, amount_minor, balance_after_minor, reason, performed_by_user_id, created_at) VALUES (?, ?, ?, 'CANCEL', ?, 0, ?, ?, ?)",
-    ).bind(
-      crypto.randomUUID(),
-      reward.id,
-      reward.customer_id,
-      reward.remaining_amount_minor,
-      parsed.data.reason,
-      auth.userId,
-      now,
-    ),
-    auditStatement(c.env, {
-      action: "REFERRAL_REWARD_CANCELLED",
-      auth,
-      reason: parsed.data.reason,
-      recordId: reward.id,
-      recordType: "REFERRAL_REWARD",
-      requestId: c.get("requestId"),
-      severity: "CRITICAL",
-    }),
-  ]);
+  const txnId = crypto.randomUUID();
+  const guardId = `reward:${reward.id}:v${reward.version}`;
+  let results: D1Result[];
+  try {
+    results = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at)
+         SELECT ?, 'REWARD_CAS', CASE WHEN EXISTS (
+           SELECT 1 FROM referral_rewards
+           WHERE id = ? AND organization_id = ? AND version = ? AND status IN ('PENDING', 'AVAILABLE')
+         ) THEN 1 ELSE 0 END, ?`,
+      ).bind(guardId, reward.id, auth.organizationId, reward.version, now),
+      c.env.DB.prepare(
+        "UPDATE referral_rewards SET status = 'CANCELLED', remaining_amount_minor = 0, cancelled_at = ?, cancellation_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ? AND status IN ('PENDING', 'AVAILABLE')",
+      ).bind(
+        now,
+        parsed.data.reason,
+        now,
+        reward.id,
+        auth.organizationId,
+        reward.version,
+      ),
+      c.env.DB.prepare(
+        "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, transaction_type, amount_minor, balance_after_minor, reason, performed_by_user_id, created_at) VALUES (?, ?, ?, 'CANCEL', ?, 0, ?, ?, ?)",
+      ).bind(
+        txnId,
+        reward.id,
+        reward.customer_id,
+        reward.remaining_amount_minor,
+        parsed.data.reason,
+        auth.userId,
+        now,
+      ),
+      auditStatementIf(
+        c.env,
+        {
+          action: "REFERRAL_REWARD_CANCELLED",
+          auth,
+          reason: parsed.data.reason,
+          recordId: reward.id,
+          recordType: "REFERRAL_REWARD",
+          requestId: c.get("requestId"),
+          severity: "CRITICAL",
+        },
+        "EXISTS (SELECT 1 FROM referral_reward_transactions WHERE id = ?)",
+        [txnId],
+      ),
+    ]);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /UNIQUE|CHECK|SQLITE_CONSTRAINT/iu.test(error.message)
+    ) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "The reward changed on another device.",
+      );
+    }
+    throw error;
+  }
+  if ((results[1]?.meta.changes ?? 0) === 0)
+    throw new ApiError(
+      409,
+      "RESOURCE_CONFLICT",
+      "The reward changed on another device.",
+    );
   return c.json({ data: { status: "CANCELLED" }, success: true });
 });

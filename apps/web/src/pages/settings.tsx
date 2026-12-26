@@ -1,3 +1,4 @@
+import { validateCurrencyCode } from "@washpro/domain";
 import { Save, Settings2 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import { useAuth } from "../auth";
@@ -13,18 +14,9 @@ import { useApiData } from "../hooks/use-api-data";
 import { api, jsonBody } from "../lib/api";
 import { formatCurrencyCode, titleCase } from "../lib/format";
 
-const supportedCurrencies = new Set(
-  typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function"
-    ? Intl.supportedValuesOf("currency")
-    : ["AED","AFN","ALL","AMD","ANG","AOA","ARS","AUD","AWG","AZN","BAM","BBD","BDT","BGN","BHD","BIF","BMD","BND","BOB","BRL","BSD","BTN","BWP","BYN","BZD","CAD","CDF","CHF","CLP","CNY","COP","CRC","CUP","CVE","CZK","DJF","DKK","DOP","DZD","EGP","ERN","ETB","EUR","FJD","FKP","FOK","GBP","GEL","GGP","GHS","GIP","GMD","GNF","GTQ","GYD","HKD","HNL","HRK","HTG","HUF","IDR","ILS","IMP","INR","IQD","IRR","ISK","JEP","JMD","JOD","JPY","KES","KGS","KHR","KID","KMF","KRW","KWD","KYD","KZT","LAK","LBP","LKR","LRD","LSL","LYD","MAD","MDL","MGA","MKD","MMK","MNT","MOP","MRU","MUR","MVR","MWK","MXN","MYR","MZN","NAD","NGN","NIO","NOK","NPR","NZD","OMR","PAB","PEN","PGK","PHP","PKR","PLN","PYG","QAR","RON","RSD","RUB","RWF","SAR","SBD","SCR","SDG","SEK","SGD","SHP","SLE","SLL","SOS","SRD","SSP","STN","SYP","SZL","THB","TJS","TMT","TND","TOP","TRY","TTD","TVD","TWD","TZS","UAH","UGX","USD","UYU","UZS","VES","VND","VUV","WST","XAF","XCD","XOF","XPF","YER","ZAR","ZMW","ZWG"],
-);
-
 function isValidCurrency(code: string): string | null {
-  const trimmed = code.trim().toUpperCase();
-  if (trimmed.length === 0) return "Enter a currency code.";
-  if (!/^[A-Z]{3}$/.test(trimmed)) return "Enter a valid three-letter currency code, for example INR.";
-  if (!supportedCurrencies.has(trimmed)) return `"${trimmed}" is not a supported currency code.`;
-  return null;
+  const result = validateCurrencyCode(code);
+  return result.valid ? null : result.reason;
 }
 
 interface SettingRow {

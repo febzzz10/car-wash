@@ -3,13 +3,8 @@ import type {
 } from "@washpro/contracts";
 import { verifyBenefitsRequestSchema } from "@washpro/contracts";
 import {
-  calculateBill,
   calculateTimer,
   getNextStatus,
-  normalizeCode,
-  validateCoupon,
-  validateReferral,
-  validateWashCardRedemption,
 } from "@washpro/domain";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -17,7 +12,11 @@ import { z } from "zod";
 import { ApiError } from "../http/errors";
 import { requireAdmin, requirePermission } from "../middleware/auth";
 import { sha256 } from "../security/tokens";
-import { auditStatement } from "../services/audit";
+import { auditStatement, auditStatementIf } from "../services/audit";
+import {
+  buildReferralQualificationStatements,
+  validateJobBenefits,
+} from "../services/benefits";
 import { maskPhoneSnapshotRow } from "../services/phone-masking";
 import {
   booleanSetting,
@@ -25,12 +24,8 @@ import {
   loadSettings,
   stringSetting,
 } from "../services/settings";
-import {
-  buildWashCardStampStatements,
-  getLiveWashCardForVehicle,
-  loadWashCardConfig,
-  resolveWashCardRewardPriceMinor,
-} from "../services/wash-cards";
+import { buildWashCardStampStatements } from "../services/wash-cards";
+import { calculateBill } from "@washpro/domain";
 import type { AppBindings } from "../types";
 
 const COORDINATE_ONLY = /^\s*(?:(?:lat(?:itude)?|lng|long(?:itude)?)\s*[:=]\s*)?-?\d{1,2}(?:\.\d+)?\s*[°d]?\s*[NS]?\s*[,;\s]+\s*(?:(?:lat(?:itude)?|lng|long(?:itude)?)\s*[:=]\s*)?-?\d{1,3}(?:\.\d+)?\s*[°d]?\s*[EW]?\s*$/i;
@@ -104,17 +99,6 @@ interface JobRow {
   readonly version: number;
 }
 
-function parseStringArray(value: string): readonly string[] {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed)
-      ? parsed.filter((item): item is string => typeof item === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
 function allocate(total: number, amounts: readonly number[]): number[] {
   const base = amounts.reduce((sum, amount) => sum + amount, 0);
   if (total === 0 || base === 0) return amounts.map(() => 0);
@@ -132,7 +116,7 @@ washJobRoutes.get("/", requirePermission("wash_jobs.read"), async (c) => {
   const auth = c.get("auth");
   const status = c.req.query("status");
   const result = await c.env.DB.prepare(
-    `SELECT * FROM wash_jobs
+    `SELECT *, (SELECT wji.service_name_snapshot FROM wash_job_items wji WHERE wji.wash_job_id = wash_jobs.id AND wji.item_kind = 'PRIMARY' LIMIT 1) AS primary_service_name_snapshot FROM wash_jobs
      WHERE organization_id = ? AND branch_id = ? AND (? IS NULL OR status = ?)
      ORDER BY CASE status WHEN 'IN_PROGRESS' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'WAITING' THEN 2 ELSE 3 END, created_at DESC
      LIMIT 200`,
@@ -516,12 +500,6 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
     throw new ApiError(422, "ROUNDING_MODE_UNKNOWN", "Legacy billing cannot be recalculated.");
 
   const settings = await loadSettings(c.env, auth.organizationId, auth.branchId);
-  const items = await c.env.DB.prepare("SELECT service_id, unit_price_minor FROM wash_job_items WHERE wash_job_id = ? ORDER BY display_order").bind(job.id as string).all<{ service_id: string | null; unit_price_minor: number }>();
-  const serviceIds = items.results.map(i => i.service_id).filter((s): s is string => s !== null);
-  const billItems = items.results.map(i => ({ unitPriceMinor: i.unit_price_minor, quantity: 1 }));
-  const vehicleType = await c.env.DB.prepare("SELECT vehicle_type_id FROM vehicles WHERE id = (SELECT vehicle_id FROM wash_jobs WHERE id = ?)").bind(job.id as string).first<{ vehicle_type_id: string }>();
-  const visits = await c.env.DB.prepare("SELECT total_visits_cached FROM customers WHERE id = ?").bind(job.customer_id as string).first<number>("total_visits_cached") ?? 0;
-
   const benefits = parsed.data.benefits;
   const original = {
     couponDiscountMinor: job.coupon_discount_minor as number,
@@ -535,218 +513,20 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
     totalAmountMinor: job.total_amount_minor as number,
   };
 
-  // Coupon validation
-  let couponDiscountMinor = 0;
-  let newCoupon: { id: string; code: string; discountType: string; discountValue: number } | null = null;
-  const couponCodeStr = benefits.couponCode;
-  if (couponCodeStr !== undefined && couponCodeStr.trim() !== "") {
-    const coupon = await c.env.DB.prepare(
-      "SELECT * FROM coupons WHERE organization_id = ? AND code_normalized = ?"
-    ).bind(auth.organizationId, normalizeCode(couponCodeStr)).first<Record<string, unknown>>();
-    if (coupon === null)
-      throw new ApiError(422, "COUPON_INVALID", "The coupon code is invalid.", { "benefits.couponCode": "The coupon code is invalid." } as Record<string, string>);
-
-    const [eligibleSvcs, eligibleVTypes, usageCount] = await Promise.all([
-      c.env.DB.prepare("SELECT service_id FROM coupon_eligible_services WHERE coupon_id = ?").bind(coupon.id as string).all<{ service_id: string }>(),
-      c.env.DB.prepare("SELECT vehicle_type_id FROM coupon_eligible_vehicle_types WHERE coupon_id = ?").bind(coupon.id as string).all<{ vehicle_type_id: string }>(),
-      c.env.DB.prepare(
-        "SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id = ? AND customer_id = ? AND status IN ('RESERVED','REDEEMED') AND wash_job_id <> ?"
-      ).bind(coupon.id as string, job.customer_id as string, job.id as string).first<number>("count"),
-    ]);
-
-    const v = validateCoupon({
-      active: (coupon.is_active as number) === 1,
-      code: coupon.code as string,
-      discountType: coupon.discount_type as "FIXED" | "PERCENTAGE",
-      discountValue: coupon.discount_value as number,
-      eligibleServiceIds: eligibleSvcs.results.map(r => r.service_id),
-      eligibleVehicleTypeIds: eligibleVTypes.results.map(r => r.vehicle_type_id),
-      expiresAt: coupon.expires_at as string,
-      maximumDiscountMinor: coupon.maximum_discount_minor as number | null,
-      minimumBillMinor: coupon.minimum_bill_minor as number,
-      newCustomersOnly: (coupon.new_customers_only as number) === 1,
-      perCustomerLimit: coupon.usage_limit_per_customer as number | null,
-      startsAt: coupon.start_at as string,
-      totalUsageLimit: coupon.total_usage_limit as number | null,
-    }, {
-      customerCompletedVisits: visits,
-      customerUsageCount: usageCount ?? 0,
-      now: new Date().toISOString(),
-      serviceIds,
-      subtotalMinor: job.subtotal_minor as number,
-      totalUsageCount: coupon.total_usage_count_cached as number,
-      vehicleTypeId: vehicleType?.vehicle_type_id ?? "",
-    });
-    if (!v.valid)
-      throw new ApiError(422, v.reason, "The coupon is not eligible.", { "benefits.couponCode": "The coupon is not eligible for this wash." } as Record<string, string>);
-    couponDiscountMinor = v.discountMinor;
-    newCoupon = { id: coupon.id as string, code: coupon.code as string, discountType: coupon.discount_type as string, discountValue: coupon.discount_value as number };
-  }
-
-  // Referral validation
-  let referralDiscountMinor = 0;
-  let newReferral: { codeId: string; code: string; discountMinor: number; referrerCustomerId: string } | null = null;
-  const referralCodeStr = benefits.referralCode;
-  if (referralCodeStr !== undefined && referralCodeStr.trim() !== "") {
-    const code = await c.env.DB.prepare(
-      "SELECT * FROM referral_codes WHERE organization_id = ? AND code_normalized = ?"
-    ).bind(auth.organizationId, normalizeCode(referralCodeStr)).first<Record<string, unknown>>();
-    if (code === null)
-      throw new ApiError(422, "REFERRAL_INVALID", "The referral code is invalid.", { "benefits.referralCode": "The referral code is invalid." } as Record<string, string>);
-
-    const alreadyUsed = await c.env.DB.prepare(
-      "SELECT COUNT(*) AS count FROM referral_redemptions WHERE referred_customer_id = ? AND status IN ('PENDING','QUALIFIED','REWARD_ISSUED') AND referred_wash_job_id <> ?"
-    ).bind(job.customer_id as string, job.id as string).first<number>("count");
-
-    const friendType = stringSetting(settings, "referral.friend_discount_type", "FIXED") as "FIXED" | "PERCENTAGE";
-    const rv = validateReferral({
-      enabled: booleanSetting(settings, "referral.enabled", true),
-      status: code.status as "ACTIVE" | "DISABLED" | "EXPIRED",
-      referrerCustomerId: code.customer_id as string,
-      expiresAt: code.expires_at as string | null,
-      friendDiscountType: friendType,
-      friendDiscountValue: integerSetting(settings, "referral.friend_discount_value", 0),
-      minimumBillMinor: integerSetting(settings, "referral.minimum_bill_minor", 0),
-      maximumDiscountMinor: integerSetting(settings, "referral.maximum_discount_minor", 0) || null,
-      eligibleServiceIds: parseStringArray(stringSetting(settings, "referral.eligible_service_ids", "[]")),
-      eligibleVehicleTypeIds: parseStringArray(stringSetting(settings, "referral.eligible_vehicle_type_ids", "[]")),
-      newCustomersOnly: booleanSetting(settings, "referral.new_customers_only", true),
-    }, {
-      now: new Date().toISOString(),
-      referredCustomerId: job.customer_id as string,
-      subtotalMinor: job.subtotal_minor as number,
-      completedVisits: visits,
-      benefitAlreadyUsed: (alreadyUsed ?? 0) > 0,
-      serviceIds,
-      vehicleTypeId: vehicleType?.vehicle_type_id ?? "",
-    });
-    if (!rv.valid)
-      throw new ApiError(422, rv.reason, "The referral is not eligible.", { "benefits.referralCode": "The referral is not eligible." } as Record<string, string>);
-    referralDiscountMinor = rv.discountMinor;
-    newReferral = { codeId: code.id as string, code: code.code as string, discountMinor: rv.discountMinor, referrerCustomerId: code.customer_id as string };
-  }
-
-  // Reward validation
-  let rewardDiscountMinor = 0;
-  let newReward: { id: string; amountMinor: number; version: number } | null = null;
-  if (benefits.rewardId !== undefined) {
-    const reward = await c.env.DB.prepare(
-      "SELECT id, remaining_amount_minor, active_reservation_amount_minor, status, reserved_for_wash_job_id, version FROM referral_rewards WHERE id = ? AND organization_id = ? AND customer_id = ?"
-    ).bind(benefits.rewardId, auth.organizationId, job.customer_id as string).first<Record<string, unknown>>();
-    if (reward === null)
-      throw new ApiError(422, "REWARD_NOT_FOUND", "The selected reward is unavailable.", { "benefits.rewardId": "The selected reward is unavailable." } as Record<string, string>);
-
-    const isAvail = reward.status === "AVAILABLE" && reward.reserved_for_wash_job_id === null;
-    const isOwn = reward.status === "RESERVED" && reward.reserved_for_wash_job_id === job.id;
-    if (!isAvail && !isOwn)
-      throw new ApiError(422, "REWARD_UNAVAILABLE", "This reward is not available.", { "benefits.rewardId": "This reward is not available." } as Record<string, string>);
-
-    const effBalance = (reward.remaining_amount_minor as number) + (isOwn ? (reward.active_reservation_amount_minor as number) : 0);
-    const requested = benefits.rewardAmountMinor ?? effBalance;
-    if (requested > effBalance)
-      throw new ApiError(422, "REWARD_INSUFFICIENT", "The requested amount exceeds available reward.", { "benefits.rewardAmountMinor": "The requested amount exceeds available reward." } as Record<string, string>);
-    rewardDiscountMinor = Math.min(requested, (job.subtotal_minor as number) - couponDiscountMinor - referralDiscountMinor);
-    newReward = { id: reward.id as string, amountMinor: rewardDiscountMinor, version: reward.version as number };
-  }
-
-  // Manual discount validation
-  const manualDiscountEnabled = booleanSetting(
+  const validated = await validateJobBenefits(
+    c.env,
+    auth,
+    {
+      id: job.id as string,
+      customer_id: job.customer_id as string,
+      vehicle_id: job.vehicle_id as string,
+      subtotal_minor: job.subtotal_minor as number,
+      rounding_mode: job.rounding_mode as string | null,
+    },
+    benefits,
     settings,
-    "payment.manual_discount_enabled",
-    false,
   );
-  if (benefits.manualDiscountMinor > 0 && !manualDiscountEnabled)
-    throw new ApiError(403, "MANUAL_DISCOUNT_DISABLED", "Manual discounts are disabled for this business.", { "benefits.manualDiscountMinor": "Manual discounts are disabled for this business." } as Record<string, string>);
-  if (benefits.manualDiscountMinor > 0) {
-    const maxManual = (job.subtotal_minor as number) - couponDiscountMinor - referralDiscountMinor - rewardDiscountMinor;
-    if (benefits.manualDiscountMinor > maxManual)
-      throw new ApiError(422, "MANUAL_DISCOUNT_EXCEEDS_TOTAL", "The manual discount exceeds the remaining bill amount.", { "benefits.manualDiscountMinor": "The manual discount exceeds the remaining bill amount." } as Record<string, string>);
-  }
-
-  // Wash Card validation
-  let washCardDiscountMinor = 0;
-  let appliedWashCard: {
-    id: string;
-    rewardServiceName: string;
-    discountMinor: number;
-  } | null = null;
-  if (benefits.useWashCard === true) {
-    const wcConfig = await loadWashCardConfig(
-      c.env,
-      auth.organizationId,
-      auth.branchId,
-    );
-    const liveCard = await getLiveWashCardForVehicle(
-      c.env,
-      auth.organizationId,
-      job.vehicle_id as string,
-    );
-    const hasOtherBenefits =
-      couponDiscountMinor > 0 ||
-      referralDiscountMinor > 0 ||
-      rewardDiscountMinor > 0 ||
-      benefits.manualDiscountMinor > 0;
-    const rewardPriceMinor = await resolveWashCardRewardPriceMinor(
-      c.env,
-      auth.organizationId,
-      job.id as string,
-      job.vehicle_id as string,
-      job.subtotal_minor as number,
-      liveCard?.reward_service_id ?? wcConfig.rewardServiceId,
-    );
-    const wcv = validateWashCardRedemption(
-      liveCard !== null
-        ? {
-            status: liveCard.status,
-            stampsEarned: liveCard.stamps_earned,
-            stampsRequired: liveCard.stamps_required,
-            rewardServiceName: liveCard.reward_service_name_snapshot,
-            expiresAt: liveCard.expires_at,
-          }
-        : null,
-      wcConfig,
-      {
-        nowIso: new Date().toISOString(),
-        subtotalMinor: job.subtotal_minor as number,
-        rewardServicePriceMinor: rewardPriceMinor,
-        hasOtherBenefits,
-      },
-    );
-    if (!wcv.valid) {
-      throw new ApiError(
-        422,
-        wcv.reason,
-        wcv.reason === "WASH_CARD_STACKING_NOT_ALLOWED"
-          ? "Wash Card free wash cannot be combined with other discounts."
-          : wcv.reason === "WASH_CARD_EXPIRED"
-            ? "This Wash Card has expired."
-            : wcv.reason === "WASH_CARD_DISABLED"
-              ? "Wash Card is disabled for this business."
-              : "No ready Wash Card reward is available for this vehicle.",
-        { "benefits.useWashCard": "Wash Card cannot be applied." } as Record<
-          string,
-          string
-        >,
-      );
-    }
-    washCardDiscountMinor = wcv.discountMinor;
-    appliedWashCard = {
-      id: liveCard!.id,
-      rewardServiceName: liveCard!.reward_service_name_snapshot,
-      discountMinor: washCardDiscountMinor,
-    };
-  }
-
-  // Calculate bill
-  const taxRate = booleanSetting(settings, "tax.enabled", true) ? integerSetting(settings, "tax.rate_basis_points", 0) : 0;
-  const bill = calculateBill({
-    washCardDiscountMinor,
-    couponDiscountMinor, referralDiscountMinor, rewardDiscountMinor,
-    manualDiscountMinor: benefits.manualDiscountMinor,
-    items: billItems,
-    roundingMode: job.rounding_mode as "NONE" | "NEAREST_RUPEE",
-    taxRateBasisPoints: taxRate,
-  });
+  const { bill, newCoupon, newReferral, newReward, applied } = validated;
 
   const requested = {
     couponCode: benefits.couponCode ?? null,
@@ -772,20 +552,6 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
     roundingMinor: bill.roundingMinor,
     totalAmountMinor: bill.totalAmountMinor,
     revisedRemainingBalanceMinor,
-  };
-
-  const applied = {
-    washCard: appliedWashCard
-      ? {
-          id: appliedWashCard.id,
-          rewardServiceName: appliedWashCard.rewardServiceName,
-          discountMinor: bill.washCardDiscountMinor,
-        }
-      : null,
-    coupon: newCoupon ? { id: newCoupon.id, code: newCoupon.code, discountMinor: bill.couponDiscountMinor } : null,
-    referral: newReferral ? { code: newReferral.code, discountMinor: bill.referralDiscountMinor } : null,
-    reward: newReward ? { id: newReward.id, amountMinor: bill.rewardDiscountMinor } : null,
-    manualDiscount: bill.manualDiscountMinor > 0 ? { amountMinor: bill.manualDiscountMinor, reason: benefits.manualDiscountReason ?? "" } : null,
   };
 
   const normalizedBenefits = {
@@ -1085,6 +851,10 @@ washJobRoutes.post(
         remaining_amount_minor: number;
         reserved_amount_minor: number;
       }>();
+    const nextVersion = job.version + 1;
+    const completedGuard =
+      "EXISTS (SELECT 1 FROM timer_events WHERE id = ?)";
+    const completedGuardParams = [eventId];
     const statements: D1PreparedStatement[] = [
       c.env.DB.prepare(
         "UPDATE wash_jobs SET status = 'COMPLETED', completed_at = ?, paused_at = NULL, total_active_seconds = ?, total_paused_seconds = ?, updated_by_user_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND status = ? AND version = ?",
@@ -1100,33 +870,44 @@ washJobRoutes.post(
         job.version,
       ),
       c.env.DB.prepare(
-        "INSERT INTO timer_events (id, wash_job_id, event_type, event_at, performed_by_user_id, source, created_at) SELECT ?, id, 'END', ?, ?, 'USER', ? FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?",
-      ).bind(eventId, now, auth.userId, now, job.id, job.version + 1),
+        "INSERT INTO timer_events (id, wash_job_id, event_type, event_at, performed_by_user_id, source, created_at) SELECT ?, id, 'END', ?, ?, 'USER', ? FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ? AND changes() > 0",
+      ).bind(eventId, now, auth.userId, now, job.id, nextVersion),
       c.env.DB.prepare(
-        "UPDATE coupon_redemptions SET status = 'REDEEMED', redeemed_at = ? WHERE wash_job_id = ? AND status = 'RESERVED'",
-      ).bind(now, job.id),
+        `UPDATE coupon_redemptions SET status = 'REDEEMED', redeemed_at = ? WHERE wash_job_id = ? AND status = 'RESERVED' AND ${completedGuard}`,
+      ).bind(now, job.id, ...completedGuardParams),
       c.env.DB.prepare(
-        "UPDATE customers SET total_visits_cached = total_visits_cached + 1, total_spent_minor_cached = total_spent_minor_cached + COALESCE((SELECT total_amount_minor FROM wash_jobs WHERE id = ?), 0), last_visit_at = ?, updated_at = ?, version = version + 1 WHERE id = (SELECT customer_id FROM wash_jobs WHERE id = ?)",
-      ).bind(job.id, now, now, job.id),
+        `UPDATE customers SET total_visits_cached = total_visits_cached + 1, total_spent_minor_cached = total_spent_minor_cached + COALESCE((SELECT total_amount_minor FROM wash_jobs WHERE id = ?), 0), last_visit_at = ?, updated_at = ?, version = version + 1 WHERE id = (SELECT customer_id FROM wash_jobs WHERE id = ?) AND ${completedGuard}`,
+      ).bind(job.id, now, now, job.id, ...completedGuardParams),
       c.env.DB.prepare(
-        "UPDATE vehicles SET last_wash_at = ?, updated_at = ?, version = version + 1 WHERE id = (SELECT vehicle_id FROM wash_jobs WHERE id = ?)",
-      ).bind(now, now, job.id),
-      auditStatement(c.env, {
-        action: "WASH_JOB_COMPLETED",
-        auth,
-        next: timer,
-        recordId: job.id,
-        recordType: "WASH_JOB",
-        requestId: c.get("requestId"),
-      }),
+        `UPDATE vehicles SET last_wash_at = ?, updated_at = ?, version = version + 1 WHERE id = (SELECT vehicle_id FROM wash_jobs WHERE id = ?) AND ${completedGuard}`,
+      ).bind(now, now, job.id, ...completedGuardParams),
+      auditStatementIf(
+        c.env,
+        {
+          action: "WASH_JOB_COMPLETED",
+          auth,
+          next: timer,
+          recordId: job.id,
+          recordType: "WASH_JOB",
+          requestId: c.get("requestId"),
+        },
+        completedGuard,
+        completedGuardParams,
+      ),
     ];
     if (reservedReward !== null) {
       statements.push(
         c.env.DB.prepare(
-          "UPDATE referral_rewards SET status = CASE WHEN remaining_amount_minor = 0 THEN 'USED' ELSE 'AVAILABLE' END, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, used_at = CASE WHEN remaining_amount_minor = 0 THEN ? ELSE used_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ?",
-        ).bind(now, now, reservedReward.id, job.id),
+          `UPDATE referral_rewards SET status = CASE WHEN remaining_amount_minor = 0 THEN 'USED' ELSE 'AVAILABLE' END, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, used_at = CASE WHEN remaining_amount_minor = 0 THEN ? ELSE used_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ? AND ${completedGuard}`,
+        ).bind(
+          now,
+          now,
+          reservedReward.id,
+          job.id,
+          ...completedGuardParams,
+        ),
         c.env.DB.prepare(
-          "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at) VALUES (?, ?, ?, ?, 'REDEEM', ?, ?, ?, ?)",
+          `INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at) SELECT ?, ?, ?, ?, 'REDEEM', ?, ?, ?, ? WHERE ${completedGuard}`,
         ).bind(
           crypto.randomUUID(),
           reservedReward.id,
@@ -1136,6 +917,7 @@ washJobRoutes.post(
           reservedReward.remaining_amount_minor,
           auth.userId,
           now,
+          ...completedGuardParams,
         ),
       );
     }
@@ -1161,84 +943,19 @@ washJobRoutes.post(
           auth.organizationId,
           auth.branchId,
         );
-        const calculated =
-          pendingReferral.reward_type_snapshot === "FIXED"
-            ? pendingReferral.reward_value_snapshot
-            : Math.floor(
-                (job.total_amount_minor *
-                  pendingReferral.reward_value_snapshot +
-                  5000) /
-                  10_000,
-              );
-        const maximum = integerSetting(
-          settings,
-          "referral.reward_maximum_minor",
-          0,
-        );
-        const rewardAmount =
-          maximum > 0 ? Math.min(calculated, maximum) : calculated;
-        const rewardId = crypto.randomUUID();
-        const expiryDays = Math.max(
-          1,
-          integerSetting(settings, "referral.reward_expiry_days", 90),
-        );
-        const expiresAt = new Date(
-          Date.parse(now) + expiryDays * 86_400_000,
-        ).toISOString();
         statements.push(
-          c.env.DB.prepare(
-            "UPDATE referral_redemptions SET status = 'REWARD_ISSUED', qualified_at = ?, reward_amount_minor = ? WHERE id = ? AND status IN ('PENDING', 'QUALIFIED') AND EXISTS (SELECT 1 FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?)",
-          ).bind(
+          ...buildReferralQualificationStatements(c.env, {
+            auth,
+            jobId: job.id,
+            referralRedemptionId: pendingReferral.id,
+            referrerCustomerId: pendingReferral.referring_customer_id,
+            rewardType: pendingReferral.reward_type_snapshot,
+            rewardValue: pendingReferral.reward_value_snapshot,
+            billTotalAmountMinor: job.total_amount_minor,
+            settings,
             now,
-            rewardAmount,
-            pendingReferral.id,
-            job.id,
-            job.version + 1,
-          ),
-          c.env.DB.prepare(
-            `INSERT INTO referral_rewards (id, organization_id, customer_id, referral_redemption_id, status, original_amount_minor, remaining_amount_minor, earned_at, available_from, expires_at, created_at, updated_at)
-             SELECT ?, ?, ?, ?, 'AVAILABLE', ?, ?, ?, ?, ?, ?, ?
-             FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?`,
-          ).bind(
-            rewardId,
-            auth.organizationId,
-            pendingReferral.referring_customer_id,
-            pendingReferral.id,
-            rewardAmount,
-            rewardAmount,
-            now,
-            now,
-            expiresAt,
-            now,
-            now,
-            job.id,
-            job.version + 1,
-          ),
-          c.env.DB.prepare(
-            `INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at)
-             SELECT ?, ?, ?, ?, 'EARN', ?, ?, ?, ?
-             FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?`,
-          ).bind(
-            crypto.randomUUID(),
-            rewardId,
-            pendingReferral.referring_customer_id,
-            job.id,
-            rewardAmount,
-            rewardAmount,
-            auth.userId,
-            now,
-            job.id,
-            job.version + 1,
-          ),
-          c.env.DB.prepare(
-            "UPDATE referral_codes SET successful_referrals_cached = successful_referrals_cached + 1, updated_at = ? WHERE customer_id = ? AND organization_id = ? AND EXISTS (SELECT 1 FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?)",
-          ).bind(
-            now,
-            pendingReferral.referring_customer_id,
-            auth.organizationId,
-            job.id,
-            job.version + 1,
-          ),
+            guardJobVersion: nextVersion,
+          }),
         );
       }
       const stampStatements = await buildWashCardStampStatements(c.env, {
@@ -1247,12 +964,13 @@ washJobRoutes.post(
         vehicleId: job.vehicle_id,
         customerId: job.customer_id,
         now,
-        guardJobVersion: job.version + 1,
+        guardJobVersion: nextVersion,
       });
       statements.push(...stampStatements);
     }
-    await c.env.DB.batch(statements);
+    const results = await c.env.DB.batch(statements);
     if (
+      (results[0]?.meta.changes ?? 0) === 0 ||
       (await c.env.DB.prepare("SELECT 1 FROM timer_events WHERE id = ?")
         .bind(eventId)
         .first()) === null
@@ -1287,10 +1005,15 @@ washJobRoutes.post(
       );
     const auth = c.get("auth");
     const job = await c.env.DB.prepare(
-      "SELECT id, status, version FROM wash_jobs WHERE id = ? AND organization_id = ?",
+      "SELECT id, status, version, paid_amount_minor, refunded_amount_minor FROM wash_jobs WHERE id = ? AND organization_id = ?",
     )
       .bind(c.req.param("id"), auth.organizationId)
-      .first<JobRow>();
+      .first<
+        JobRow & {
+          readonly paid_amount_minor: number;
+          readonly refunded_amount_minor: number;
+        }
+      >();
     if (job === null)
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "Wash job not found.");
     if (job.version !== parsed.data.version)
@@ -1308,7 +1031,17 @@ washJobRoutes.post(
         "Completed or cancelled jobs cannot be cancelled.",
       );
     }
+    if (job.paid_amount_minor > job.refunded_amount_minor) {
+      throw new ApiError(
+        409,
+        "INVALID_JOB_STATUS",
+        "Refund existing payments before cancelling this wash job.",
+      );
+    }
     const now = new Date().toISOString();
+    const cancelAuditId = crypto.randomUUID();
+    const cancelGuard = "EXISTS (SELECT 1 FROM audit_logs WHERE id = ?)";
+    const cancelGuardParams = [cancelAuditId];
     const couponId = await c.env.DB.prepare(
       "SELECT coupon_id FROM coupon_redemptions WHERE wash_job_id = ? AND status = 'RESERVED'",
     )
@@ -1332,7 +1065,7 @@ washJobRoutes.post(
       }>();
     const statements: D1PreparedStatement[] = [
       c.env.DB.prepare(
-        "UPDATE wash_jobs SET status = 'CANCELLED', payment_status = 'CANCELLED', cancellation_reason = ?, cancelled_at = ?, updated_by_user_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND status = ? AND version = ?",
+        "UPDATE wash_jobs SET status = 'CANCELLED', payment_status = 'CANCELLED', cancellation_reason = ?, cancelled_at = ?, updated_by_user_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND status = ? AND version = ? AND paid_amount_minor <= refunded_amount_minor",
       ).bind(
         parsed.data.reason,
         now,
@@ -1343,40 +1076,47 @@ washJobRoutes.post(
         job.status,
         job.version,
       ),
+      auditStatementIf(
+        c.env,
+        {
+          action: "WASH_JOB_CANCELLED",
+          auth,
+          id: cancelAuditId,
+          reason: parsed.data.reason,
+          recordId: job.id,
+          recordType: "WASH_JOB",
+          requestId: c.get("requestId"),
+          severity: "WARNING",
+        },
+        "changes() > 0",
+        [],
+      ),
       c.env.DB.prepare(
-        "UPDATE coupon_redemptions SET status = 'RELEASED', released_at = ? WHERE wash_job_id = ? AND status = 'RESERVED'",
-      ).bind(now, job.id),
+        `UPDATE coupon_redemptions SET status = 'RELEASED', released_at = ? WHERE wash_job_id = ? AND status = 'RESERVED' AND ${cancelGuard}`,
+      ).bind(now, job.id, ...cancelGuardParams),
       c.env.DB.prepare(
-        "UPDATE referral_redemptions SET status = 'CANCELLED', cancelled_at = ?, cancellation_reason = ? WHERE referred_wash_job_id = ? AND status IN ('PENDING', 'QUALIFIED')",
-      ).bind(now, parsed.data.reason, job.id),
-      auditStatement(c.env, {
-        action: "WASH_JOB_CANCELLED",
-        auth,
-        reason: parsed.data.reason,
-        recordId: job.id,
-        recordType: "WASH_JOB",
-        requestId: c.get("requestId"),
-        severity: "WARNING",
-      }),
+        `UPDATE referral_redemptions SET status = 'CANCELLED', cancelled_at = ?, cancellation_reason = ? WHERE referred_wash_job_id = ? AND status IN ('PENDING', 'QUALIFIED') AND ${cancelGuard}`,
+      ).bind(now, parsed.data.reason, job.id, ...cancelGuardParams),
     ];
     if (couponId !== null)
       statements.push(
         c.env.DB.prepare(
-          "UPDATE coupons SET total_usage_count_cached = CASE WHEN total_usage_count_cached > 0 THEN total_usage_count_cached - 1 ELSE 0 END, updated_at = ?, version = version + 1 WHERE id = ?",
-        ).bind(now, couponId),
+          `UPDATE coupons SET total_usage_count_cached = CASE WHEN total_usage_count_cached > 0 THEN total_usage_count_cached - 1 ELSE 0 END, updated_at = ?, version = version + 1 WHERE id = ? AND ${cancelGuard}`,
+        ).bind(now, couponId, ...cancelGuardParams),
       );
     if (reservedReward !== null) {
       statements.push(
         c.env.DB.prepare(
-          "UPDATE referral_rewards SET status = 'AVAILABLE', remaining_amount_minor = remaining_amount_minor + ?, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ?",
+          `UPDATE referral_rewards SET status = 'AVAILABLE', remaining_amount_minor = remaining_amount_minor + ?, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ? AND ${cancelGuard}`,
         ).bind(
           reservedReward.reserved_amount_minor,
           now,
           reservedReward.id,
           job.id,
+          ...cancelGuardParams,
         ),
         c.env.DB.prepare(
-          "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, reason, performed_by_user_id, created_at) VALUES (?, ?, ?, ?, 'RELEASE', ?, ?, 'WASH_JOB_CANCELLED', ?, ?)",
+          `INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, reason, performed_by_user_id, created_at) SELECT ?, ?, ?, ?, 'RELEASE', ?, ?, 'WASH_JOB_CANCELLED', ?, ? WHERE ${cancelGuard}`,
         ).bind(
           crypto.randomUUID(),
           reservedReward.id,
@@ -1387,10 +1127,18 @@ washJobRoutes.post(
             reservedReward.reserved_amount_minor,
           auth.userId,
           now,
+          ...cancelGuardParams,
         ),
       );
     }
-    await c.env.DB.batch(statements);
+    const results = await c.env.DB.batch(statements);
+    if ((results[0]?.meta.changes ?? 0) === 0) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "The job changed on another device.",
+      );
+    }
     return c.json({
       data: maskPhoneSnapshotRow(
         await c.env.DB.prepare("SELECT * FROM wash_jobs WHERE id = ?")

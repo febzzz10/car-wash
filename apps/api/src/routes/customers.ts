@@ -17,7 +17,10 @@ import {
   parseListCursor,
   parseListLimit,
 } from "../services/pagination";
-import { maskPhoneSnapshotRow } from "../services/phone-masking";
+import {
+  maskInvoiceSnapshotRow,
+  maskPhoneSnapshotRow,
+} from "../services/phone-masking";
 import type { AppBindings } from "../types";
 
 const customerPatchSchema = customerInputSchema.partial().extend({
@@ -317,13 +320,11 @@ customerRoutes.get("/:id", requirePermission("customers.read"), async (c) => {
       .bind(c.req.param("id"), auth.organizationId)
       .all(),
     c.env.DB.prepare(
-      `SELECT COALESCE(SUM(CASE
-        WHEN transaction_type IN ('EARN', 'RELEASE', 'ADMIN_ADJUSTMENT') THEN amount_minor
-        WHEN transaction_type IN ('RESERVE', 'REDEEM', 'EXPIRE', 'CANCEL') THEN -amount_minor
-        ELSE 0 END), 0) AS balance_minor
-       FROM referral_reward_transactions WHERE customer_id = ?`,
+      `SELECT COALESCE(SUM(remaining_amount_minor), 0) AS balance_minor
+       FROM referral_rewards
+       WHERE organization_id = ? AND customer_id = ? AND status = 'AVAILABLE'`,
     )
-      .bind(c.req.param("id"))
+      .bind(auth.organizationId, c.req.param("id"))
       .first(),
   ]);
   return c.json({
@@ -562,12 +563,12 @@ customerRoutes.get(
     }
     const rows = await c.env.DB.prepare(
       cursorCreatedAt !== undefined && cursorId !== undefined
-        ? `SELECT * FROM wash_jobs
+        ? `SELECT *, (SELECT wji.service_name_snapshot FROM wash_job_items wji WHERE wji.wash_job_id = wash_jobs.id AND wji.item_kind = 'PRIMARY' LIMIT 1) AS primary_service_name_snapshot FROM wash_jobs
            WHERE organization_id = ? AND customer_id = ?
              AND (created_at < ? OR (created_at = ? AND id < ?))
            ORDER BY created_at DESC, id DESC
            LIMIT ?`
-        : `SELECT * FROM wash_jobs
+        : `SELECT *, (SELECT wji.service_name_snapshot FROM wash_job_items wji WHERE wji.wash_job_id = wash_jobs.id AND wji.item_kind = 'PRIMARY' LIMIT 1) AS primary_service_name_snapshot FROM wash_jobs
            WHERE organization_id = ? AND customer_id = ?
            ORDER BY created_at DESC, id DESC
            LIMIT ?`,
@@ -662,7 +663,7 @@ customerRoutes.get(
       data: {
         coupons: coupons.results,
         invoices: invoices.results.map((invoice) =>
-          maskPhoneSnapshotRow(invoice, auth.role),
+          maskInvoiceSnapshotRow(invoice, auth.role),
         ),
         locations: locations.results,
         payments: payments.results,

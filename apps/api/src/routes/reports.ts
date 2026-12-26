@@ -12,6 +12,11 @@ import { requireAdmin, requirePermission } from "../middleware/auth";
 import { auditStatement } from "../services/audit";
 import { buildReportPdf } from "../services/report-pdf";
 import { loadSettings, stringSetting } from "../services/settings";
+import {
+  formatLocalDate,
+  zonedDateRangeUtc,
+  zonedTodayDate,
+} from "../services/timezone";
 import type { AppBindings } from "../types";
 
 type ReportKey = (typeof REPORT_KEYS)[number];
@@ -50,11 +55,14 @@ const exportSchema = z.object({
   to: dateSchema,
 });
 
-function range(c: { req: { query(name: string): string | undefined } }): {
+function range(
+  c: { req: { query(name: string): string | undefined } },
+  timeZone: string,
+): {
   readonly from: string;
   readonly to: string;
 } {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = zonedTodayDate(timeZone);
   const from = c.req.query("from") ?? today;
   const to = c.req.query("to") ?? today;
   if (
@@ -77,22 +85,24 @@ async function financialSummary(
   branchId: string | null,
   from: string,
   to: string,
+  timeZone: string,
 ) {
+  const { fromUtc, toExclusiveUtc } = zonedDateRangeUtc(from, to, timeZone);
   return env.DB.prepare(
     `SELECT
-      COALESCE((SELECT SUM(amount_minor) FROM payments WHERE organization_id = ? AND branch_id = ? AND status = 'SUCCESS' AND substr(paid_at, 1, 10) BETWEEN ? AND ?), 0)
-      - COALESCE((SELECT SUM(amount_minor) FROM refunds WHERE organization_id = ? AND branch_id = ? AND status = 'SUCCESS' AND substr(processed_at, 1, 10) BETWEEN ? AND ?), 0) AS revenue_minor,
+      COALESCE((SELECT SUM(amount_minor) FROM payments WHERE organization_id = ? AND branch_id = ? AND status = 'SUCCESS' AND paid_at >= ? AND paid_at < ?), 0)
+      - COALESCE((SELECT SUM(amount_minor) FROM refunds WHERE organization_id = ? AND branch_id = ? AND status = 'SUCCESS' AND processed_at >= ? AND processed_at < ?), 0) AS revenue_minor,
       COALESCE((SELECT SUM(amount_minor) FROM expenses WHERE organization_id = ? AND branch_id = ? AND status = 'ACTIVE' AND expense_date BETWEEN ? AND ?), 0) AS expenses_minor`,
   )
     .bind(
       organizationId,
       branchId,
-      from,
-      to,
+      fromUtc,
+      toExclusiveUtc,
       organizationId,
       branchId,
-      from,
-      to,
+      fromUtc,
+      toExclusiveUtc,
       organizationId,
       branchId,
       from,
@@ -106,6 +116,7 @@ async function profitSummaryRow(
   auth: { branchId: string | null; organizationId: string },
   from: string,
   to: string,
+  timeZone: string,
 ): Promise<Record<string, unknown>> {
   const financial = await financialSummary(
     env,
@@ -113,6 +124,7 @@ async function profitSummaryRow(
     auth.branchId,
     from,
     to,
+    timeZone,
   );
   const revenue = financial?.revenue_minor ?? 0;
   const expenses = financial?.expenses_minor ?? 0;
@@ -132,34 +144,72 @@ async function reportRows(
   report: z.infer<typeof exportSchema>["report"],
   from: string,
   to: string,
+  timeZone: string,
 ): Promise<readonly Record<string, unknown>[]> {
-  const queryByReport: Record<typeof report, string> = {
-    coupons: `SELECT c.code, COUNT(cr.id) AS reservations, COALESCE(SUM(CASE WHEN cr.status = 'REDEEMED' THEN cr.discount_amount_minor ELSE 0 END), 0) AS redeemed_discount_minor FROM coupons c LEFT JOIN coupon_redemptions cr ON cr.coupon_id = c.id AND substr(COALESCE(cr.redeemed_at, cr.reserved_at), 1, 10) BETWEEN ? AND ? WHERE c.organization_id = ? GROUP BY c.id ORDER BY reservations DESC`,
-    customers: `SELECT c.full_name, c.phone, COUNT(w.id) AS completed_visits, COALESCE(SUM(w.total_amount_minor), 0) AS wash_value_minor FROM customers c LEFT JOIN wash_jobs w ON w.customer_id = c.id AND w.status = 'COMPLETED' AND substr(w.completed_at, 1, 10) BETWEEN ? AND ? WHERE c.organization_id = ? GROUP BY c.id ORDER BY completed_visits DESC`,
-    expenses: `SELECT e.expense_date, e.expense_reference, ec.name AS category, e.title, e.amount_minor, e.payment_method, e.status FROM expenses e INNER JOIN expense_categories ec ON ec.id = e.category_id WHERE e.branch_id = ? AND e.organization_id = ? AND e.expense_date BETWEEN ? AND ? ORDER BY e.expense_date`,
-    payments: `SELECT w.job_reference, w.customer_name_snapshot, w.total_amount_minor, w.paid_amount_minor, w.refunded_amount_minor, w.balance_minor, w.payment_status FROM wash_jobs w WHERE w.branch_id = ? AND w.organization_id = ? AND w.status = 'COMPLETED' AND substr(w.completed_at, 1, 10) BETWEEN ? AND ? ORDER BY w.completed_at`,
-    jobs: `SELECT status, COUNT(*) AS job_count, COALESCE(AVG(CASE WHEN status = 'COMPLETED' THEN total_active_seconds END), 0) AS average_duration_seconds, COALESCE(SUM(total_amount_minor), 0) AS billed_minor FROM wash_jobs WHERE branch_id = ? AND organization_id = ? AND substr(COALESCE(completed_at, cancelled_at, created_at), 1, 10) BETWEEN ? AND ? GROUP BY status ORDER BY status`,
+  const { fromUtc, toExclusiveUtc } = zonedDateRangeUtc(from, to, timeZone);
+  if (report === "revenue") {
+    const [payments, refunds] = await Promise.all([
+      env.DB.prepare(
+        `SELECT paid_at AS occurred_at, amount_minor
+         FROM payments
+         WHERE organization_id = ? AND branch_id = ? AND status = 'SUCCESS'
+           AND paid_at >= ? AND paid_at < ?`,
+      )
+        .bind(organizationId, branchId, fromUtc, toExclusiveUtc)
+        .all<{ occurred_at: string; amount_minor: number }>(),
+      env.DB.prepare(
+        `SELECT processed_at AS occurred_at, amount_minor
+         FROM refunds
+         WHERE organization_id = ? AND branch_id = ? AND status = 'SUCCESS'
+           AND processed_at >= ? AND processed_at < ?`,
+      )
+        .bind(organizationId, branchId, fromUtc, toExclusiveUtc)
+        .all<{ occurred_at: string; amount_minor: number }>(),
+    ]);
+    const totals = new Map<string, number>();
+    for (const row of payments.results) {
+      const day = formatLocalDate(row.occurred_at, timeZone);
+      totals.set(day, (totals.get(day) ?? 0) + row.amount_minor);
+    }
+    for (const row of refunds.results) {
+      const day = formatLocalDate(row.occurred_at, timeZone);
+      totals.set(day, (totals.get(day) ?? 0) - row.amount_minor);
+    }
+    return [...totals.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([financial_date, revenue_minor]) => ({
+        financial_date,
+        revenue_minor,
+      }));
+  }
+
+  if (report === "expenses") {
+    const res = await env.DB.prepare(
+      `SELECT e.expense_date, e.expense_reference, ec.name AS category, e.title, e.amount_minor, e.payment_method, e.status FROM expenses e INNER JOIN expense_categories ec ON ec.id = e.category_id WHERE e.branch_id = ? AND e.organization_id = ? AND e.expense_date BETWEEN ? AND ? ORDER BY e.expense_date`,
+    )
+      .bind(branchId, organizationId, from, to)
+      .all<Record<string, unknown>>();
+    return res.results;
+  }
+
+  const queryByReport: Record<Exclude<typeof report, "revenue" | "expenses">, string> = {
+    coupons: `SELECT c.code, COUNT(cr.id) AS reservations, COALESCE(SUM(CASE WHEN cr.status = 'REDEEMED' THEN cr.discount_amount_minor ELSE 0 END), 0) AS redeemed_discount_minor FROM coupons c LEFT JOIN coupon_redemptions cr ON cr.coupon_id = c.id AND COALESCE(cr.redeemed_at, cr.reserved_at) >= ? AND COALESCE(cr.redeemed_at, cr.reserved_at) < ? WHERE c.organization_id = ? GROUP BY c.id ORDER BY reservations DESC`,
+    customers: `SELECT c.full_name, c.phone, COUNT(w.id) AS completed_visits, COALESCE(SUM(w.total_amount_minor), 0) AS wash_value_minor FROM customers c LEFT JOIN wash_jobs w ON w.customer_id = c.id AND w.status = 'COMPLETED' AND w.completed_at >= ? AND w.completed_at < ? WHERE c.organization_id = ? GROUP BY c.id ORDER BY completed_visits DESC`,
+    payments: `SELECT w.job_reference, w.customer_name_snapshot, w.total_amount_minor, w.paid_amount_minor, w.refunded_amount_minor, w.balance_minor, w.payment_status FROM wash_jobs w WHERE w.branch_id = ? AND w.organization_id = ? AND w.status = 'COMPLETED' AND w.completed_at >= ? AND w.completed_at < ? ORDER BY w.completed_at`,
+    jobs: `SELECT status, COUNT(*) AS job_count, COALESCE(AVG(CASE WHEN status = 'COMPLETED' THEN total_active_seconds END), 0) AS average_duration_seconds, COALESCE(SUM(total_amount_minor), 0) AS billed_minor FROM wash_jobs WHERE branch_id = ? AND organization_id = ? AND COALESCE(completed_at, cancelled_at, created_at) >= ? AND COALESCE(completed_at, cancelled_at, created_at) < ? GROUP BY status ORDER BY status`,
     profit: `SELECT * FROM v_daily_financials WHERE branch_id = ? AND financial_date BETWEEN ? AND ? ORDER BY financial_date`,
-    referrals: `SELECT rc.code, c.full_name AS referrer, COUNT(rr.id) AS referral_count, COALESCE(SUM(rr.friend_discount_minor), 0) AS friend_discount_minor, COALESCE(SUM(rr.reward_amount_minor), 0) AS reward_minor FROM referral_codes rc INNER JOIN customers c ON c.id = rc.customer_id LEFT JOIN referral_redemptions rr ON rr.referral_code_id = rc.id AND substr(rr.created_at, 1, 10) BETWEEN ? AND ? WHERE rc.organization_id = ? GROUP BY rc.id ORDER BY referral_count DESC`,
-    revenue: `SELECT financial_date, revenue_minor FROM v_daily_financials WHERE branch_id = ? AND financial_date BETWEEN ? AND ? ORDER BY financial_date`,
-    services: `SELECT wji.service_name_snapshot AS service, wji.item_kind, COUNT(*) AS selection_count, COALESCE(SUM(wji.line_total_minor), 0) AS value_minor FROM wash_job_items wji INNER JOIN wash_jobs w ON w.id = wji.wash_job_id WHERE w.branch_id = ? AND w.organization_id = ? AND w.status = 'COMPLETED' AND substr(w.completed_at, 1, 10) BETWEEN ? AND ? GROUP BY wji.service_name_snapshot, wji.item_kind ORDER BY selection_count DESC`,
-    staff: `SELECT u.full_name AS staff, COUNT(w.id) AS completed_jobs, COALESCE(SUM(w.total_active_seconds), 0) AS active_seconds, COALESCE(AVG(w.total_active_seconds), 0) AS average_duration_seconds FROM users u LEFT JOIN wash_jobs w ON w.assigned_user_id = u.id AND w.status = 'COMPLETED' AND substr(w.completed_at, 1, 10) BETWEEN ? AND ? WHERE u.organization_id = ? GROUP BY u.id ORDER BY completed_jobs DESC`,
-    vehicles: `SELECT vt.name AS vehicle_type, COUNT(w.id) AS wash_count, COALESCE(SUM(w.total_amount_minor), 0) AS value_minor FROM vehicle_types vt LEFT JOIN vehicles v ON v.vehicle_type_id = vt.id LEFT JOIN wash_jobs w ON w.vehicle_id = v.id AND w.status = 'COMPLETED' AND substr(w.completed_at, 1, 10) BETWEEN ? AND ? WHERE vt.organization_id = ? GROUP BY vt.id ORDER BY wash_count DESC`,
+    referrals: `SELECT rc.code, c.full_name AS referrer, COUNT(rr.id) AS referral_count, COALESCE(SUM(rr.friend_discount_minor), 0) AS friend_discount_minor, COALESCE(SUM(rr.reward_amount_minor), 0) AS reward_minor FROM referral_codes rc INNER JOIN customers c ON c.id = rc.customer_id LEFT JOIN referral_redemptions rr ON rr.referral_code_id = rc.id AND rr.created_at >= ? AND rr.created_at < ? WHERE rc.organization_id = ? GROUP BY rc.id ORDER BY referral_count DESC`,
+    services: `SELECT wji.service_name_snapshot AS service, wji.item_kind, COUNT(*) AS selection_count, COALESCE(SUM(wji.line_total_minor), 0) AS value_minor FROM wash_job_items wji INNER JOIN wash_jobs w ON w.id = wji.wash_job_id WHERE w.branch_id = ? AND w.organization_id = ? AND w.status = 'COMPLETED' AND w.completed_at >= ? AND w.completed_at < ? GROUP BY wji.service_name_snapshot, wji.item_kind ORDER BY selection_count DESC`,
+    staff: `SELECT u.full_name AS staff, COUNT(w.id) AS completed_jobs, COALESCE(SUM(w.total_active_seconds), 0) AS active_seconds, COALESCE(AVG(w.total_active_seconds), 0) AS average_duration_seconds FROM users u LEFT JOIN wash_jobs w ON w.assigned_user_id = u.id AND w.status = 'COMPLETED' AND w.completed_at >= ? AND w.completed_at < ? WHERE u.organization_id = ? GROUP BY u.id ORDER BY completed_jobs DESC`,
+    vehicles: `SELECT vt.name AS vehicle_type, COUNT(w.id) AS wash_count, COALESCE(SUM(w.total_amount_minor), 0) AS value_minor FROM vehicle_types vt LEFT JOIN vehicles v ON v.vehicle_type_id = vt.id LEFT JOIN wash_jobs w ON w.vehicle_id = v.id AND w.status = 'COMPLETED' AND w.completed_at >= ? AND w.completed_at < ? WHERE vt.organization_id = ? GROUP BY vt.id ORDER BY wash_count DESC`,
   };
   const sql = queryByReport[report];
-  const branchFirst = new Set([
-    "expenses",
-    "payments",
-    "profit",
-    "revenue",
-    "services",
-    "jobs",
-  ]);
+  const branchFirst = new Set(["payments", "profit", "services", "jobs"]);
   const statement = branchFirst.has(report)
-    ? report === "profit" || report === "revenue"
+    ? report === "profit"
       ? env.DB.prepare(sql).bind(branchId, from, to)
-      : env.DB.prepare(sql).bind(branchId, organizationId, from, to)
-    : env.DB.prepare(sql).bind(from, to, organizationId);
+      : env.DB.prepare(sql).bind(branchId, organizationId, fromUtc, toExclusiveUtc)
+    : env.DB.prepare(sql).bind(fromUtc, toExclusiveUtc, organizationId);
   return (await statement.all<Record<string, unknown>>()).results;
 }
 
@@ -192,26 +242,47 @@ dashboardRoutes.get(
   requirePermission("reports.profit"),
   async (c) => {
     const auth = c.get("auth");
-    const { from, to } = range(c);
+    const settings = await loadSettings(
+      c.env,
+      auth.organizationId,
+      auth.branchId,
+    );
+    const timeZone = stringSetting(
+      settings,
+      "business.timezone",
+      "Asia/Kolkata",
+    );
+    const { from, to } = range(c, timeZone);
+    const { fromUtc, toExclusiveUtc } = zonedDateRangeUtc(from, to, timeZone);
     const financial = await financialSummary(
       c.env,
       auth.organizationId,
       auth.branchId,
       from,
       to,
+      timeZone,
     );
     const operations = await c.env.DB.prepare(
       `SELECT
       SUM(CASE WHEN status = 'WAITING' THEN 1 ELSE 0 END) AS waiting_jobs,
       SUM(CASE WHEN status = 'IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress_jobs,
       SUM(CASE WHEN status = 'PAUSED' THEN 1 ELSE 0 END) AS paused_jobs,
-      SUM(CASE WHEN status = 'COMPLETED' AND substr(completed_at, 1, 10) BETWEEN ? AND ? THEN 1 ELSE 0 END) AS completed_jobs,
-      SUM(CASE WHEN status = 'CANCELLED' AND substr(cancelled_at, 1, 10) BETWEEN ? AND ? THEN 1 ELSE 0 END) AS cancelled_jobs,
+      SUM(CASE WHEN status = 'COMPLETED' AND completed_at >= ? AND completed_at < ? THEN 1 ELSE 0 END) AS completed_jobs,
+      SUM(CASE WHEN status = 'CANCELLED' AND cancelled_at >= ? AND cancelled_at < ? THEN 1 ELSE 0 END) AS cancelled_jobs,
       COALESCE(SUM(CASE WHEN status <> 'CANCELLED' AND balance_minor > 0 THEN balance_minor ELSE 0 END), 0) AS pending_payments_minor,
-      COALESCE(AVG(CASE WHEN status = 'COMPLETED' AND substr(completed_at, 1, 10) BETWEEN ? AND ? THEN total_active_seconds END), 0) AS average_wash_duration_seconds
+      COALESCE(AVG(CASE WHEN status = 'COMPLETED' AND completed_at >= ? AND completed_at < ? THEN total_active_seconds END), 0) AS average_wash_duration_seconds
      FROM wash_jobs WHERE organization_id = ? AND branch_id = ?`,
     )
-      .bind(from, to, from, to, from, to, auth.organizationId, auth.branchId)
+      .bind(
+        fromUtc,
+        toExclusiveUtc,
+        fromUtc,
+        toExclusiveUtc,
+        fromUtc,
+        toExclusiveUtc,
+        auth.organizationId,
+        auth.branchId,
+      )
       .first<Record<string, number>>();
     const rewards =
       (await c.env.DB.prepare(
@@ -272,7 +343,17 @@ for (const report of [
     requirePermission(reportPermission(report)),
     async (c) => {
       const auth = c.get("auth");
-      const { from, to } = range(c);
+      const settings = await loadSettings(
+        c.env,
+        auth.organizationId,
+        auth.branchId,
+      );
+      const timeZone = stringSetting(
+        settings,
+        "business.timezone",
+        "Asia/Kolkata",
+      );
+      const { from, to } = range(c, timeZone);
       if (report === "profit") {
         const financial = await financialSummary(
           c.env,
@@ -280,6 +361,7 @@ for (const report of [
           auth.branchId,
           from,
           to,
+          timeZone,
         );
         const revenue = financial?.revenue_minor ?? 0;
         const expenses = financial?.expenses_minor ?? 0;
@@ -302,6 +384,7 @@ for (const report of [
           report,
           from,
           to,
+          timeZone,
         ),
         success: true,
       });
@@ -325,9 +408,27 @@ reportRoutes.post("/export", async (c) => {
     );
   const auth = c.get("auth");
   assertReportAccess(auth, parsed.data.report);
+  const settings = await loadSettings(
+    c.env,
+    auth.organizationId,
+    auth.branchId,
+  );
+  const timeZone = stringSetting(
+    settings,
+    "business.timezone",
+    "Asia/Kolkata",
+  );
   const rows =
     parsed.data.report === "profit"
-      ? [await profitSummaryRow(c.env, auth, parsed.data.from, parsed.data.to)]
+      ? [
+          await profitSummaryRow(
+            c.env,
+            auth,
+            parsed.data.from,
+            parsed.data.to,
+            timeZone,
+          ),
+        ]
       : await reportRows(
           c.env,
           auth.organizationId,
@@ -335,6 +436,7 @@ reportRoutes.post("/export", async (c) => {
           parsed.data.report,
           parsed.data.from,
           parsed.data.to,
+          timeZone,
         );
   await auditStatement(c.env, {
     action: "REPORT_EXPORTED",
@@ -345,11 +447,6 @@ reportRoutes.post("/export", async (c) => {
     severity: "WARNING",
   }).run();
   if (parsed.data.format === "PDF") {
-    const settings = await loadSettings(
-      c.env,
-      auth.organizationId,
-      auth.branchId,
-    );
     const pdf = await buildReportPdf({
       columns: REPORT_COLUMNS[parsed.data.report] ?? [],
       currency: stringSetting(settings, "business.currency", "INR"),

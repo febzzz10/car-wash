@@ -1,4 +1,3 @@
-import { inflateSync } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 
@@ -6,6 +5,14 @@ import {
   buildInvoicePdf,
   type InvoicePdfSnapshot,
 } from "../src/services/invoice-pdf";
+
+async function inflateDeflate(input: Uint8Array): Promise<Uint8Array> {
+  const stream = new DecompressionStream("deflate");
+  const writer = stream.writable.getWriter();
+  await writer.write(input.slice());
+  await writer.close();
+  return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+}
 
 function findBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
   outer: for (let i = from; i <= haystack.length - needle.length; i += 1) {
@@ -17,7 +24,7 @@ function findBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
   return -1;
 }
 
-function extractPdfText(bytes: Uint8Array): string {
+async function extractPdfText(bytes: Uint8Array): Promise<string> {
   const enc = new TextEncoder();
   const dec = new TextDecoder("ascii");
   const startMarker = enc.encode("stream");
@@ -46,7 +53,7 @@ function extractPdfText(bytes: Uint8Array): string {
       bodyEnd -= 1;
     }
     try {
-      const inflated = inflateSync(bytes.subarray(bodyStart, bodyEnd));
+      const inflated = await inflateDeflate(bytes.subarray(bodyStart, bodyEnd));
       chunks.push(dec.decode(inflated));
     } catch {
       // Skip non-deflate streams
@@ -114,7 +121,7 @@ describe("buildInvoicePdf", () => {
     expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("%PDF");
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBe(1);
-    const text = extractPdfText(bytes);
+    const text = await extractPdfText(bytes);
     expect(text).toContain("INVOICE");
     expect(text).not.toContain("TAX INVOICE");
     expect(text).not.toContain("Powered by WashPro");
@@ -169,7 +176,7 @@ describe("buildInvoicePdf", () => {
     expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("%PDF");
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBe(1);
-    const text = extractPdfText(bytes);
+    const text = await extractPdfText(bytes);
     expect(text).toContain("TAX INVOICE");
     expect(text).toContain("PARTIALLY PAID");
     expect(text).toContain("Wash Card");
@@ -198,7 +205,7 @@ describe("buildInvoicePdf", () => {
     expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("%PDF");
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBeGreaterThanOrEqual(2);
-    const text = extractPdfText(bytes);
+    const text = await extractPdfText(bytes);
     expect(text).toContain(`Page 1 of ${doc.getPageCount()}`);
     expect(text).toContain(
       `Page ${doc.getPageCount()} of ${doc.getPageCount()}`,

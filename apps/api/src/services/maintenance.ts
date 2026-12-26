@@ -115,8 +115,13 @@ export async function runScheduledMaintenance(
       ON bs.organization_id = fa.organization_id AND bs.branch_id IS NULL
       AND bs.setting_key = 'privacy.photo_retention_days'
     WHERE fa.asset_type IN ('VEHICLE_LIVE_PHOTO', 'VEHICLE_PROFILE_PHOTO')
-      AND fa.upload_status = 'READY' LIMIT 500`,
-  ).all<RetainedAsset>();
+      AND fa.upload_status = 'READY'
+      AND julianday(fa.created_at) < julianday(?) - MAX(1, COALESCE(CAST(bs.value_text AS INTEGER), 365))
+    ORDER BY fa.created_at ASC
+    LIMIT 500`,
+  )
+    .bind(timestamp)
+    .all<RetainedAsset>();
   for (const asset of assets.results) {
     if (!isPastRetention(asset.created_at, asset.retention_days, now, 365))
       continue;
@@ -145,13 +150,18 @@ export async function runScheduledMaintenance(
     CAST(bs.value_text AS INTEGER) AS retention_days
     FROM location_captures lc LEFT JOIN business_settings bs
       ON bs.organization_id = lc.organization_id AND bs.branch_id IS NULL
-      AND bs.setting_key = 'privacy.location_retention_days' LIMIT 1000`,
-  ).all<{
-    captured_at: string;
-    id: string;
-    organization_id: string;
-    retention_days: number | null;
-  }>();
+      AND bs.setting_key = 'privacy.location_retention_days'
+    WHERE julianday(lc.captured_at) < julianday(?) - MAX(1, COALESCE(CAST(bs.value_text AS INTEGER), 365))
+    ORDER BY lc.captured_at ASC
+    LIMIT 1000`,
+  )
+    .bind(timestamp)
+    .all<{
+      captured_at: string;
+      id: string;
+      organization_id: string;
+      retention_days: number | null;
+    }>();
   const expiredLocations = locations.results.filter((location) =>
     isPastRetention(location.captured_at, location.retention_days, now, 365),
   );
@@ -169,12 +179,17 @@ export async function runScheduledMaintenance(
     FROM file_assets fa LEFT JOIN business_settings bs
       ON bs.organization_id = fa.organization_id AND bs.branch_id IS NULL
       AND bs.setting_key = 'privacy.temporary_file_retention_days'
-    WHERE fa.upload_status IN ('PENDING', 'FAILED') LIMIT 500`,
-  ).all<
-    RetainedAsset & {
-      readonly bucket_name: "UPLOADS" | "INVOICES";
-    }
-  >();
+    WHERE fa.upload_status IN ('PENDING', 'FAILED')
+      AND julianday(fa.created_at) < julianday(?) - MAX(1, COALESCE(CAST(bs.value_text AS INTEGER), 7))
+    ORDER BY fa.created_at ASC
+    LIMIT 500`,
+  )
+    .bind(timestamp)
+    .all<
+      RetainedAsset & {
+        readonly bucket_name: "UPLOADS" | "INVOICES";
+      }
+    >();
   for (const asset of temporaryAssets.results) {
     if (!isPastRetention(asset.created_at, asset.retention_days, now, 7))
       continue;

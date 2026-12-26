@@ -184,7 +184,7 @@ invoiceJobRoutes.post(
         .first<Record<string, unknown>>();
       if (existing !== null) {
         return c.json({
-          data: { ...existing },
+          data: maskInvoiceSnapshotRow(existing, auth.role),
           idempotentReplay: true,
           success: true,
         });
@@ -197,7 +197,7 @@ invoiceJobRoutes.post(
       .first<Record<string, unknown>>();
     if (existingForJob !== null) {
       return c.json({
-        data: { ...existingForJob },
+        data: maskInvoiceSnapshotRow(existingForJob, auth.role),
         idempotentReplay: true,
         success: true,
       });

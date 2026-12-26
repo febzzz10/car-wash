@@ -160,8 +160,6 @@ async function fetchNominatim(
   }
 }
 
-const inFlightMap = new Map<string, Promise<string | null>>();
-
 export async function reverseGeocode(
   env: Env,
   latitude: number,
@@ -169,29 +167,20 @@ export async function reverseGeocode(
 ): Promise<string | null> {
   const cacheKey = await buildCacheKey(env, latitude, longitude);
 
-  const existing = inFlightMap.get(cacheKey);
-  if (existing !== undefined) return existing;
+  const cached = await checkCache(env, cacheKey);
+  if (cached !== null) return cached;
 
-  const promise = (async (): Promise<string | null> => {
-    const cached = await checkCache(env, cacheKey);
-    if (cached !== null) return cached;
+  const place = await fetchLocationIQ(env, latitude, longitude);
+  if (place !== null) {
+    await writeCache(env, cacheKey, place);
+    return place;
+  }
 
-    const place = await fetchLocationIQ(env, latitude, longitude);
-    if (place !== null) {
-      await writeCache(env, cacheKey, place);
-      return place;
-    }
+  const fallback = await fetchNominatim(env, latitude, longitude);
+  if (fallback !== null) {
+    await writeCache(env, cacheKey, fallback);
+    return fallback;
+  }
 
-    const fallback = await fetchNominatim(env, latitude, longitude);
-    if (fallback !== null) {
-      await writeCache(env, cacheKey, fallback);
-      return fallback;
-    }
-
-    return null;
-  })();
-
-  inFlightMap.set(cacheKey, promise);
-  promise.finally(() => inFlightMap.delete(cacheKey)).catch(() => {});
-  return promise;
+  return null;
 }

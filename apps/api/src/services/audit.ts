@@ -20,6 +20,7 @@ export interface AuditInput {
   readonly action: string;
   readonly auth: AuthContext;
   readonly deviceInformation?: string | null;
+  readonly id?: string;
   readonly ipAddress?: string | null;
   readonly next?: unknown;
   readonly previous?: unknown;
@@ -37,7 +38,7 @@ const auditColumns = `id, organization_id, branch_id, user_id, action, record_ty
 
 function auditValues(input: AuditInput): readonly unknown[] {
   return [
-    crypto.randomUUID(),
+    input.id ?? crypto.randomUUID(),
     input.auth.organizationId,
     input.auth.branchId,
     input.auth.userId,

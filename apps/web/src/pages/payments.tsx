@@ -27,6 +27,7 @@ import {
 } from "../components/ui";
 import { useToast } from "../components/toast";
 import { useApiData } from "../hooks/use-api-data";
+import { useCursorPagination } from "../hooks/use-cursor-pagination";
 import { api, jsonBody } from "../lib/api";
 import { date, dateTime, money } from "../lib/format";
 import { paymentMethodLabel } from "../lib/payment-methods";
@@ -120,14 +121,20 @@ export default function PaymentsPage() {
     return { assignedUserId, from, invalid: false, to };
   }, [searchParams]);
   const basePath = isAdmin ? buildPaymentsQuery(applied) : "/payments";
-  const [limit, setLimit] = useState(DEFAULT_PAGE_SIZE);
-  const [page, setPage] = useState(1);
-  const [cursorHistory, setCursorHistory] = useState<readonly string[]>([""]);
+  const pagination = useCursorPagination(DEFAULT_PAGE_SIZE);
+  const {
+    cursor,
+    goNext: pageNext,
+    goPrevious: pagePrevious,
+    hasNext,
+    limit,
+    page,
+    resetPagination,
+    setPageInfo,
+  } = pagination;
   const [payments, setPayments] = useState<readonly PaymentRecord[] | null>(
     null,
   );
-  const [hasNext, setHasNext] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [paging, setPaging] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,17 +152,8 @@ export default function PaymentsPage() {
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
 
-  function resetPagination(nextLimit?: number) {
-    setPage(1);
-    setCursorHistory([""]);
-    setHasNext(false);
-    setNextCursor(null);
-    if (nextLimit !== undefined) setLimit(nextLimit);
-  }
-
   useEffect(() => {
     let active = true;
-    const cursor = cursorHistory[page - 1] ?? "";
     if (cursor === "") {
       setLoading(true);
       setError(null);
@@ -166,8 +164,7 @@ export default function PaymentsPage() {
       .then((body) => {
         if (!active) return;
         setPayments(body.payments);
-        setHasNext(body.pagination.hasNext);
-        setNextCursor(body.pagination.nextCursor);
+        setPageInfo(body.pagination.hasNext, body.pagination.nextCursor);
       })
       .catch((reason: unknown) => {
         if (!active) return;
@@ -186,22 +183,21 @@ export default function PaymentsPage() {
     return () => {
       active = false;
     };
-  }, [basePath, cursorHistory, limit, page, revision]);
+  }, [basePath, cursor, limit, revision, setPageInfo]);
 
   const goNext = useCallback(() => {
-    if (nextCursor === null || paging) return;
-    setCursorHistory((prev) => [...prev, nextCursor]);
-    setPage((prev) => prev + 1);
-  }, [nextCursor, paging]);
+    if (paging) return;
+    pageNext();
+  }, [pageNext, paging]);
 
   const goPrevious = useCallback(() => {
-    if (page <= 1 || paging) return;
-    setPage((prev) => prev - 1);
-  }, [page, paging]);
+    if (paging) return;
+    pagePrevious();
+  }, [pagePrevious, paging]);
 
   const settingsState = useApiData<{
     readonly settings: readonly SettingRow[];
-  }>("/settings");
+  }>("/settings", isAdmin);
   const refundsEnabled =
     settingsState.data?.settings.find(
       (s) => s.setting_key === "payment.allow_refunds",

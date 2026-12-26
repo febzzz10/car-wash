@@ -78,11 +78,6 @@ export const vehicleInputSchema = z.object({
   notes: z.string().trim().max(2_000).optional(),
 });
 
-export const vehicleModelSuggestQuerySchema = z.object({
-  q: z.string().trim().max(80).default(""),
-  limit: z.coerce.number().int().min(1).max(20).default(10),
-});
-
 // ---- Shared benefit schemas ----
 
 const optionalBenefitCodeSchema = z.preprocess(
@@ -195,15 +190,6 @@ export interface ApiSuccess<T> {
   readonly data: T;
 }
 
-export interface ApiListSuccess<T> extends ApiSuccess<readonly T[]> {
-  readonly meta: {
-    readonly page: number;
-    readonly pageSize: number;
-    readonly total: number;
-    readonly totalPages: number;
-  };
-}
-
 export interface ApiFailure {
   readonly success: false;
   readonly error: {
@@ -218,20 +204,3 @@ export const verifyBenefitsRequestSchema = z.object({
   expectedVersion: z.number().int().positive().safe(),
   benefits: benefitsInputSchema,
 }).strict();
-
-export const appliedBenefitsSchema = z.object({
-  coupon: z.object({
-    id: z.string(), code: z.string(), discountMinor: z.number(),
-  }).nullable(),
-  referral: z.object({
-    redemptionId: z.string(), code: z.string(), discountMinor: z.number(),
-  }).nullable(),
-  reward: z.object({
-    id: z.string(), amountMinor: z.number(),
-  }).nullable(),
-  manualDiscount: z.object({
-    amountMinor: z.number(), reason: z.string(),
-  }).nullable(),
-});
-
-export type AppliedBenefits = z.infer<typeof appliedBenefitsSchema>;

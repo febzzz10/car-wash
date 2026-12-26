@@ -17,6 +17,7 @@ import {
 } from "../services/pagination";
 import {
   maskCustomerPhoneRow,
+  maskInvoiceSnapshotRow,
   maskPhoneSnapshotRow,
 } from "../services/phone-masking";
 import type { AppBindings } from "../types";
@@ -558,7 +559,7 @@ vehicleRoutes.get(
     const vehicleId = c.req.param("id");
     const [washJobs, invoices, photos, locations] = await Promise.all([
       c.env.DB.prepare(
-        "SELECT * FROM wash_jobs WHERE vehicle_id = ? AND organization_id = ? ORDER BY created_at DESC",
+        "SELECT *, (SELECT wji.service_name_snapshot FROM wash_job_items wji WHERE wji.wash_job_id = wash_jobs.id AND wji.item_kind = 'PRIMARY' LIMIT 1) AS primary_service_name_snapshot FROM wash_jobs WHERE vehicle_id = ? AND organization_id = ? ORDER BY created_at DESC",
       )
         .bind(vehicleId, auth.organizationId)
         .all(),
@@ -581,7 +582,7 @@ vehicleRoutes.get(
     return c.json({
       data: {
         invoices: invoices.results.map((invoice) =>
-          maskPhoneSnapshotRow(invoice, auth.role),
+          maskInvoiceSnapshotRow(invoice, auth.role),
         ),
         locations: locations.results,
         photos: photos.results,

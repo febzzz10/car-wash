@@ -121,9 +121,13 @@ export default function SettingsPage() {
   const state = useApiData<SettingsPayload>("/settings");
   const { refresh } = useAuth();
   const [group, setGroup] = useState<Group>("business");
-  const servicesState = useApiData<
-    readonly { readonly id: string; readonly name: string; readonly is_active: number }[]
-  >("/services", group === "wash_card");
+  const servicesState = useApiData<{
+    readonly services: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly is_active: number;
+    }[];
+  }>("/services", group === "wash_card");
   const toast = useToast();
   const [currencyError, setCurrencyError] = useState<string | null>(null);
   const [currencyInput, setCurrencyInput] = useState<string>("");
@@ -263,10 +267,11 @@ export default function SettingsPage() {
                       <span>Free reward service</span>
                       <select
                         defaultValue={values.get(key) ?? ""}
+                        key={`reward-svc-${servicesState.data?.services.length ?? 0}`}
                         name={key}
                       >
                         <option value="">Primary wash service on bill</option>
-                        {(servicesState.data ?? [])
+                        {(servicesState.data?.services ?? [])
                           .filter((s) => s.is_active === 1)
                           .map((svc) => (
                             <option key={svc.id} value={svc.id}>
@@ -366,7 +371,7 @@ export default function SettingsPage() {
                 )}
               </div>
               <Button type="submit">
-                <Save size={17} /> Save {group}
+                <Save size={17} /> Save {titleCase(group)}
               </Button>
             </form>
           )}

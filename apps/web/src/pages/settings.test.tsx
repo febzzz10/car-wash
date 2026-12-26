@@ -143,3 +143,60 @@ describe("SettingsPage — payment.manual_discount_enabled", () => {
     expect(typeof settings["payment.manual_discount_enabled"]).toBe("boolean");
   });
 });
+
+describe("SettingsPage — wash_card", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders active services from the /services payload without crashing and shows Save Wash Card", async () => {
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path === "/settings") {
+        return Promise.resolve(
+          settingsPayload([
+            ...baseRows,
+            { setting_key: "wash_card.enabled", value_text: "false", value_type: "BOOLEAN" },
+            { setting_key: "wash_card.stamps_required", value_text: "5", value_type: "INTEGER" },
+            { setting_key: "wash_card.validity_days", value_text: "90", value_type: "INTEGER" },
+            { setting_key: "wash_card.reward_service_id", value_text: "svc-foam", value_type: "STRING" },
+            { setting_key: "wash_card.allow_stacking", value_text: "false", value_type: "BOOLEAN" },
+          ]),
+        );
+      }
+      if (path === "/services") {
+        return Promise.resolve({
+          prices: [],
+          services: [
+            { id: "svc-foam", name: "Foam Wash", is_active: 1 },
+            { id: "svc-wax", name: "Wax Polish", is_active: 1 },
+            { id: "svc-old", name: "Retired Wash", is_active: 0 },
+          ],
+          vehicleTypes: [],
+        });
+      }
+      return Promise.resolve({ success: true });
+    });
+
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /wash card/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /wash card/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: "Foam Wash" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: "Wax Polish" })).toBeInTheDocument();
+    });
+
+    expect(screen.queryByRole("option", { name: "Retired Wash" })).not.toBeInTheDocument();
+    const select = screen.getByLabelText("Free reward service") as HTMLSelectElement;
+    expect(select.value).toBe("svc-foam");
+    expect(screen.getByRole("button", { name: /save wash card/i })).toBeInTheDocument();
+  });
+});

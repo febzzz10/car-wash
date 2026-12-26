@@ -350,27 +350,93 @@ export default function NewWashPage() {
                     message={customers.error}
                     onRetry={customers.reload}
                   />
-                ) : (customers.data?.customers.length ?? 0) === 0 ? (
-                  isAdmin && !searching ? (
-                    <EmptyState
-                      icon={UserRoundSearch}
-                      message="Create your first customer to get started."
-                      title="No customers yet"
-                    />
-                  ) : (
-                    <EmptyState
-                      icon={UserRoundSearch}
-                      message="Try a different name, phone number, or registration number."
-                      title="No customers found"
-                    />
-                  )
-                ) : (
-                  <>
-                    {isAdmin && !searching ? (
-                      <p className="section-heading">Recently added customers</p>
-                    ) : null}
+                ) : (() => {
+                  const listedCustomers = customers.data?.customers ?? [];
+                  const showAdminRecent = isAdmin && !searching;
+                  if (showAdminRecent) {
+                    const remainingRecent =
+                      selectedCustomer === undefined
+                        ? listedCustomers
+                        : listedCustomers.filter(
+                            (customer) => customer.id !== selectedCustomer.id,
+                          );
+                    if (
+                      selectedCustomer === undefined &&
+                      listedCustomers.length === 0
+                    ) {
+                      return (
+                        <EmptyState
+                          icon={UserRoundSearch}
+                          message="Create your first customer to get started."
+                          title="No customers yet"
+                        />
+                      );
+                    }
+                    return (
+                      <>
+                        {selectedCustomer !== undefined ? (
+                          <>
+                            <p className="section-heading">Selected customer</p>
+                            <div className="choice-list">
+                              <Choice
+                                active
+                                onClick={() => {}}
+                                primary={selectedCustomer.full_name}
+                                secondary={
+                                  selectedCustomer.matching_registrations !==
+                                    undefined &&
+                                  selectedCustomer.matching_registrations
+                                    .length > 0
+                                    ? `${selectedCustomer.matching_registrations.join(", ")} · ${maskPhone(selectedCustomer.phone)} · ${selectedCustomer.total_visits_cached} visits`
+                                    : `${maskPhone(selectedCustomer.phone)} · ${selectedCustomer.total_visits_cached} visits`
+                                }
+                              />
+                            </div>
+                          </>
+                        ) : null}
+                        {remainingRecent.length > 0 ? (
+                          <>
+                            <p className="section-heading">
+                              Recently added customers
+                            </p>
+                            <div className="choice-list">
+                              {remainingRecent.map((customer) => (
+                                <Choice
+                                  active={customer.id === customerId}
+                                  key={customer.id}
+                                  onClick={() => {
+                                    setCustomerId(customer.id);
+                                    setExplicitCustomer(customer);
+                                    setVehicleId("");
+                                  }}
+                                  primary={customer.full_name}
+                                  secondary={
+                                    customer.matching_registrations !==
+                                      undefined &&
+                                    customer.matching_registrations.length > 0
+                                      ? `${customer.matching_registrations.join(", ")} · ${maskPhone(customer.phone)} · ${customer.total_visits_cached} visits`
+                                      : `${maskPhone(customer.phone)} · ${customer.total_visits_cached} visits`
+                                  }
+                                />
+                              ))}
+                            </div>
+                          </>
+                        ) : null}
+                      </>
+                    );
+                  }
+                  if (listedCustomers.length === 0) {
+                    return (
+                      <EmptyState
+                        icon={UserRoundSearch}
+                        message="Try a different name, phone number, or registration number."
+                        title="No customers found"
+                      />
+                    );
+                  }
+                  return (
                     <div className="choice-list">
-                      {customers.data?.customers.map((customer) => (
+                      {listedCustomers.map((customer) => (
                         <Choice
                           active={customer.id === customerId}
                           key={customer.id}
@@ -389,8 +455,8 @@ export default function NewWashPage() {
                         />
                       ))}
                     </div>
-                  </>
-                )
+                  );
+                })()
               ) : selectedCustomer !== undefined ? (
                 <div className="choice-list">
                   <Choice
@@ -658,12 +724,16 @@ export default function NewWashPage() {
         onCreated={(customer) => {
           setCustomerId(customer.id);
           setExplicitCustomer(customer);
+          setVehicleId("");
+          setSearch("");
           setCustomerDialog(false);
           customers.reload();
         }}
         onSelected={(customer) => {
           setCustomerId(customer.id);
           setExplicitCustomer(customer);
+          setVehicleId("");
+          setSearch("");
           setCustomerDialog(false);
         }}
         open={customerDialog}
@@ -1247,6 +1317,7 @@ function NewCustomerDialog({
         <label>
           <span>WhatsApp / Phone Number</span>
           <input
+            autoComplete="off"
             inputMode="tel"
             name="phone"
             onChange={(e) => setPhoneValue(e.target.value)}

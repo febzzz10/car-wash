@@ -2133,3 +2133,218 @@ describe("New Wash — staff selected customer visibility", () => {
     expect(screen.getByText("Test Customer")).toBeTruthy();
   });
 });
+
+describe("New Wash — admin selected customer visibility", () => {
+  const RECENT_FIVE = [
+    {
+      id: "r1",
+      full_name: "Grace",
+      phone: "9000000007",
+      phone_normalized: "+919000000007",
+      total_visits_cached: 0,
+    },
+    {
+      id: "r2",
+      full_name: "Finn",
+      phone: "9000000006",
+      phone_normalized: "+919000000006",
+      total_visits_cached: 1,
+    },
+    {
+      id: "r3",
+      full_name: "Eve",
+      phone: "9000000005",
+      phone_normalized: "+919000000005",
+      total_visits_cached: 2,
+    },
+    {
+      id: "r4",
+      full_name: "Dan",
+      phone: "9000000004",
+      phone_normalized: "+919000000004",
+      total_visits_cached: 0,
+    },
+    {
+      id: "r5",
+      full_name: "Cathy",
+      phone: "9000000003",
+      phone_normalized: "+919000000003",
+      total_visits_cached: 5,
+    },
+  ];
+
+  const NON_RECENT_BUWA = {
+    id: "c-buwa",
+    full_name: "Buwa",
+    phone: "8903000111",
+    phone_normalized: "+918903000111",
+    total_visits_cached: 2,
+  };
+
+  function customerChoiceButtons(): HTMLButtonElement[] {
+    return Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".choice-list .choice-card"),
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(useAuth).mockImplementation(() => adminUser());
+    customerData = RECENT_FIVE;
+  });
+
+  it("shows a non-recent customer selected via Add customer phone lookup first above recent customers", async () => {
+    vi.mocked(api).mockResolvedValueOnce(
+      customerSearchPayload([NON_RECENT_BUWA]) as any,
+    );
+    const { default: NewWashPage } = await import("./new-wash");
+    render(
+      <MemoryRouter>
+        <NewWashPage />
+      </MemoryRouter>,
+    );
+
+    openAddCustomerDialog();
+    fireEvent.change(dialogPhoneInput(), { target: { value: "890" } });
+    await vi.waitFor(
+      () => {
+        expect(screen.getByText("Buwa")).toBeTruthy();
+      },
+      { timeout: 500 },
+    );
+
+    fireEvent.click(screen.getByText("Buwa").closest("button")!);
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    expect(screen.getByText("Selected customer")).toBeTruthy();
+    expect(screen.getByText("Recently added customers")).toBeTruthy();
+    const choices = customerChoiceButtons();
+    expect(choices).toHaveLength(6);
+    expect(choices[0]!).toHaveAttribute("aria-pressed", "true");
+    expect(choices[0]!.textContent).toContain("Buwa");
+    for (const recent of RECENT_FIVE) {
+      expect(
+        choices.slice(1).some((btn) => btn.textContent?.includes(recent.full_name)),
+      ).toBe(true);
+    }
+    expect(screen.getByText("Continue").closest("button")!).not.toBeDisabled();
+    expect(
+      within(document.querySelector(".wizard-summary")!).getByText("Buwa"),
+    ).toBeTruthy();
+  });
+
+  it("moves a recent customer selected via Use existing customer to the top without duplicating them", async () => {
+    vi.mocked(api).mockResolvedValueOnce(
+      customerSearchPayload([RECENT_FIVE[3]!]) as any,
+    );
+    const { default: NewWashPage } = await import("./new-wash");
+    render(
+      <MemoryRouter>
+        <NewWashPage />
+      </MemoryRouter>,
+    );
+
+    openAddCustomerDialog();
+    fireEvent.change(dialogPhoneInput(), { target: { value: "9000000004" } });
+    await vi.waitFor(
+      () => {
+        expect(screen.getByText("Existing customer found")).toBeTruthy();
+      },
+      { timeout: 500 },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Use existing customer/ }),
+    );
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    const choices = customerChoiceButtons();
+    expect(choices).toHaveLength(5);
+    expect(choices[0]!).toHaveAttribute("aria-pressed", "true");
+    expect(choices[0]!.textContent).toContain("Dan");
+    expect(
+      choices.filter((btn) => btn.textContent?.includes("Dan")),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a searched non-recent customer first after clearing the search bar", async () => {
+    const { default: NewWashPage } = await import("./new-wash");
+    render(
+      <MemoryRouter>
+        <NewWashPage />
+      </MemoryRouter>,
+    );
+
+    customerData = [NON_RECENT_BUWA];
+    fireEvent.change(customerInput(), { target: { value: "890" } });
+    fireEvent.click(screen.getByText("Buwa").closest("button")!);
+
+    customerData = RECENT_FIVE;
+    fireEvent.change(customerInput(), { target: { value: "" } });
+
+    expect(screen.getByText("Selected customer")).toBeTruthy();
+    const choices = customerChoiceButtons();
+    expect(choices[0]!).toHaveAttribute("aria-pressed", "true");
+    expect(choices[0]!.textContent).toContain("Buwa");
+    expect(choices).toHaveLength(6);
+  });
+
+  it("clears the previously selected vehicle when switching customers via Add customer", async () => {
+    sessionStorage.setItem(
+      WASH_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        version: 3,
+        step: 0,
+        stepId: "customer",
+        customerId: "c1",
+        vehicleId: "v1",
+        addOnServiceIds: [],
+        startImmediately: false,
+      }),
+    );
+    vi.mocked(api).mockResolvedValueOnce(
+      customerSearchPayload([NON_RECENT_BUWA]) as any,
+    );
+    const { default: NewWashPage } = await import("./new-wash");
+    render(
+      <MemoryRouter>
+        <NewWashPage />
+      </MemoryRouter>,
+    );
+
+    openAddCustomerDialog();
+    fireEvent.change(dialogPhoneInput(), { target: { value: "890" } });
+    await vi.waitFor(
+      () => {
+        expect(screen.getByText("Buwa")).toBeTruthy();
+      },
+      { timeout: 500 },
+    );
+    fireEvent.click(screen.getByText("Buwa").closest("button")!);
+
+    await vi.waitFor(() => {
+      const saved = JSON.parse(
+        sessionStorage.getItem(WASH_DRAFT_STORAGE_KEY) ?? "{}",
+      ) as { customerId?: string; vehicleId?: string };
+      expect(saved.customerId).toBe("c-buwa");
+      expect(saved.vehicleId).toBeUndefined();
+    });
+  });
+
+  it("disables browser autofill on the Add customer phone lookup input", async () => {
+    const { default: NewWashPage } = await import("./new-wash");
+    render(
+      <MemoryRouter>
+        <NewWashPage />
+      </MemoryRouter>,
+    );
+
+    openAddCustomerDialog();
+    expect(dialogPhoneInput()).toHaveAttribute("autocomplete", "off");
+  });
+});

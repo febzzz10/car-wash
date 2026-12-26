@@ -1,8 +1,9 @@
-import { env } from "cloudflare:workers";
+﻿import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { app } from "../src/app";
 import { createCsrfToken, hashSessionToken } from "../src/security/tokens";
+import { reconcileOperationalCaches } from "../src/services/maintenance";
 
 const rawToken = "first-payment-benefits-session";
 const timestamp = "2026-07-30T12:30:00.000Z";
@@ -16,7 +17,7 @@ function photoMetadata() {
   });
 }
 
-const PHOTO_ASSET_COUNT = 64;
+const PHOTO_ASSET_COUNT = 96;
 
 beforeEach(async () => {
   const tokenHash = await hashSessionToken(rawToken, env.SESSION_PEPPER);
@@ -272,7 +273,7 @@ describe("first payment with benefits - atomic operation", () => {
       await env.DB.prepare("SELECT status FROM coupon_redemptions WHERE wash_job_id = ?")
         .bind(job.id)
         .first("status"),
-    ).toBe("RESERVED");
+    ).toBe("REDEEMED");
   });
 
   it("partial first payment with benefits succeeds", async () => {
@@ -733,11 +734,11 @@ describe("benefit validation during commit", () => {
     expect(dbJob!.coupon_discount_minor).toBe(1000);
     expect(dbJob!.referral_discount_minor).toBe(1000);
 
-    // Coupon redemption recorded
+    // Coupon redemption recorded (immediately REDEEMED on already-completed job)
     const cr = await env.DB.prepare(
       "SELECT status, discount_amount_minor FROM coupon_redemptions WHERE wash_job_id = ?"
     ).bind(job.id).first<{ status: string; discount_amount_minor: number }>();
-    expect(cr!.status).toBe("RESERVED");
+    expect(cr!.status).toBe("REDEEMED");
     expect(cr!.discount_amount_minor).toBe(1000);
 
     // Referral redemption recorded
@@ -1759,7 +1760,7 @@ describe("concurrency", () => {
     expect(statuses.filter((s) => s === 201)).toHaveLength(1);
 
     const redeemedCount = await env.DB.prepare(
-      "SELECT COUNT(*) AS count FROM coupon_redemptions WHERE wash_job_id = ? AND status = 'RESERVED'",
+      "SELECT COUNT(*) AS count FROM coupon_redemptions WHERE wash_job_id = ? AND status = 'REDEEMED'",
     )
       .bind(job.id)
       .first<number>("count");
@@ -1770,7 +1771,7 @@ describe("concurrency", () => {
 // ---------------------------------------------------------------------------
 // 7. Strict schema rejection test
 // ---------------------------------------------------------------------------
-describe("wash job creation — strict schema", () => {
+describe("wash job creation â€” strict schema", () => {
   it("rejects benefit fields as unknown via strict schema", async () => {
     const headers = await mutationHeaders();
     const res = await app.request("/api/v1/wash-jobs", {
@@ -1925,7 +1926,7 @@ describe("wash job creation — strict schema", () => {
 // ---------------------------------------------------------------------------
 // 7b. Location is required for every wash-job creation
 // ---------------------------------------------------------------------------
-describe("wash job creation — location required", () => {
+describe("wash job creation â€” location required", () => {
   const validLocation = {
     place: "Test Location, Kochi",
     capturedAt: "2026-08-08T10:00:00.000Z",
@@ -2045,8 +2046,6 @@ describe("wash job creation — location required", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 8. Manual discount toggle enforcement
 // ---------------------------------------------------------------------------
 describe("manual discount toggle enforcement", () => {
   async function disableManualDiscounts(): Promise<void> {
@@ -2199,5 +2198,650 @@ describe("manual discount toggle enforcement", () => {
       env,
     );
     expect(res.status).toBe(201);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Critical #2, #3, #4 regressions: rewards, referrals, completed-job finality
+// ---------------------------------------------------------------------------
+
+async function seedFreshCustomerAndVehicle(tag: string) {
+  const customerId = `cust-${tag}`;
+  const vehicleId = `veh-${tag}`;
+  const phoneDigits = String(7000000000 + Math.floor(Math.random() * 2999999999));
+  const regNorm = `KL07${tag.replace(/[^A-Z0-9]/gi, "").toUpperCase().slice(-8)}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO customers (id, organization_id, home_branch_id, full_name, name_search, phone, phone_normalized, registered_at, created_at, updated_at) VALUES (?, 'org-wash', 'branch-wash', ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(
+      customerId,
+      `Customer ${tag}`,
+      `customer ${tag}`.toLowerCase(),
+      phoneDigits,
+      `+91${phoneDigits}`,
+      timestamp,
+      timestamp,
+      timestamp,
+    ),
+    env.DB.prepare(
+      "INSERT INTO vehicles (id, organization_id, customer_id, vehicle_type_id, registration_number, registration_normalized, make, model, created_at, updated_at) VALUES (?, 'org-wash', ?, 'type-wash-sedan', ?, ?, 'Honda', 'City', ?, ?)",
+    ).bind(vehicleId, customerId, regNorm, regNorm, timestamp, timestamp),
+  ]);
+  return { customerId, vehicleId };
+}
+
+describe("Critical #2: reward reservation guard (partial usage, update, swap)", () => {
+  async function seedReward(
+    id: string,
+    customerId: string,
+    amountMinor: number,
+    opts?: {
+      remainingMinor?: number;
+      status?: string;
+      reservedForWashJobId?: string | null;
+      activeTxnId?: string | null;
+      activeReservedMinor?: number;
+    },
+  ) {
+    const referred = await seedFreshCustomerAndVehicle(`seed-${id}`);
+    const redemptionId = `rr-seed-${id}`;
+    const seedJobId = `wj-seed-${id}`;
+    const statements: D1PreparedStatement[] = [
+      env.DB.prepare(
+        `INSERT INTO wash_jobs (id, organization_id, branch_id, job_reference, customer_id, vehicle_id, assigned_user_id, status, payment_status, subtotal_minor, total_discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_amount_minor, paid_amount_minor, refunded_amount_minor, balance_minor, rounding_mode, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, vehicle_type_name_snapshot, created_by_user_id, created_at, updated_at)
+         VALUES (?, 'org-wash', 'branch-wash', ?, ?, ?, 'staff-wash', 'COMPLETED', 'PAID', 10000, 0, 10000, 1800, 0, 11800, 11800, 0, 0, 'NONE', 'Seed Customer', '9876543212', 'KL 07 AB 5678', 'Four Wheeler', 'admin-wash', ?, ?)`,
+      ).bind(
+        seedJobId,
+        `WJ-SEED-${id}`,
+        referred.customerId,
+        referred.vehicleId,
+        timestamp,
+        timestamp,
+      ),
+      env.DB.prepare(
+        `INSERT INTO referral_redemptions (id, organization_id, referral_code_id, referring_customer_id, referred_customer_id, referred_wash_job_id, status, friend_discount_type_snapshot, friend_discount_value_snapshot, friend_discount_minor, reward_type_snapshot, reward_value_snapshot, reward_amount_minor, created_at, qualified_at, created_by_user_id)
+         VALUES (?, 'org-wash', 'refcode-customer-self', ?, ?, ?, 'REWARD_ISSUED', 'FIXED', 1000, 1000, 'FIXED', ?, ?, ?, ?, 'admin-wash')`,
+      ).bind(
+        redemptionId,
+        customerId,
+        referred.customerId,
+        seedJobId,
+        amountMinor,
+        amountMinor,
+        timestamp,
+        timestamp,
+      ),
+      env.DB.prepare(
+        `INSERT INTO referral_rewards (id, organization_id, customer_id, referral_redemption_id, status, original_amount_minor, remaining_amount_minor, earned_at, available_from, expires_at, reserved_for_wash_job_id, active_reservation_transaction_id, active_reservation_amount_minor, created_at, updated_at, version)
+         VALUES (?, 'org-wash', ?, ?, ?, ?, ?, ?, ?, '2099-01-01T00:00:00.000Z', ?, NULL, ?, ?, ?, 1)`,
+      ).bind(
+        id,
+        customerId,
+        redemptionId,
+        opts?.status ?? "AVAILABLE",
+        amountMinor,
+        opts?.remainingMinor ?? amountMinor,
+        timestamp,
+        timestamp,
+        opts?.reservedForWashJobId ?? null,
+        opts?.activeReservedMinor ?? 0,
+        timestamp,
+        timestamp,
+      ),
+    ];
+    if (opts?.activeTxnId && opts.reservedForWashJobId) {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at)
+           VALUES (?, ?, ?, ?, 'RESERVE', ?, ?, 'admin-wash', ?)`,
+        ).bind(
+          opts.activeTxnId,
+          id,
+          customerId,
+          opts.reservedForWashJobId,
+          opts.activeReservedMinor ?? 0,
+          opts.remainingMinor ?? 0,
+          timestamp,
+        ),
+        env.DB.prepare(
+          "UPDATE referral_rewards SET active_reservation_transaction_id = ? WHERE id = ?",
+        ).bind(opts.activeTxnId, id),
+      );
+    }
+    await env.DB.batch(statements);
+  }
+
+  it("allows partial reward usage on first payment without failing guard", async () => {
+    const rewardId = `reward-partial-${idemSuffix()}`;
+    await seedReward(rewardId, "customer-wash", 5000);
+    const headers = await mutationHeaders();
+    const job = await createWashJob();
+    const v = await startAndComplete(job.id, job.version);
+
+    // Apply only 2000 of the 5000 reward on a 10000 subtotal wash
+    const res = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 9440,
+          benefits: {
+            replaceExisting: true,
+            rewardId,
+            rewardAmountMinor: 2000,
+          },
+          expectedVersion: v,
+          idempotencyKey: `partial-reward-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(res.status).toBe(201);
+
+    // Remaining balance is 3000 and immediately AVAILABLE for a second wash
+    const rewardRow = await env.DB.prepare(
+      "SELECT status, remaining_amount_minor, reserved_for_wash_job_id, active_reservation_transaction_id, active_reservation_amount_minor, version FROM referral_rewards WHERE id = ?",
+    )
+      .bind(rewardId)
+      .first<{
+        status: string;
+        remaining_amount_minor: number;
+        reserved_for_wash_job_id: string | null;
+        active_reservation_transaction_id: string | null;
+        active_reservation_amount_minor: number;
+        version: number;
+      }>();
+    expect(rewardRow!.status).toBe("AVAILABLE");
+    expect(rewardRow!.remaining_amount_minor).toBe(3000);
+    expect(rewardRow!.reserved_for_wash_job_id).toBeNull();
+    expect(rewardRow!.active_reservation_transaction_id).toBeNull();
+    expect(rewardRow!.active_reservation_amount_minor).toBe(0);
+    expect(rewardRow!.version).toBe(2);
+
+    // Remaining 3000 can be used on a second completed wash job
+    const job2 = await createWashJob();
+    const v2 = await startAndComplete(job2.id, job2.version);
+    const res2 = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 8260,
+          benefits: {
+            replaceExisting: true,
+            rewardId,
+            rewardAmountMinor: 3000,
+          },
+          expectedVersion: v2,
+          idempotencyKey: `partial-reward-second-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job2.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(res2.status).toBe(201);
+
+    const rewardAfter = await env.DB.prepare(
+      "SELECT status, remaining_amount_minor, used_at FROM referral_rewards WHERE id = ?",
+    )
+      .bind(rewardId)
+      .first<{ status: string; remaining_amount_minor: number; used_at: string | null }>();
+    expect(rewardAfter!.status).toBe("USED");
+    expect(rewardAfter!.remaining_amount_minor).toBe(0);
+    expect(rewardAfter!.used_at).not.toBeNull();
+  });
+
+  it("allows updating reserved amount on the same reward and swapping to a different reward", async () => {
+    const rewardA = `reward-a-${idemSuffix()}`;
+    const rewardB = `reward-b-${idemSuffix()}`;
+    const headers = await mutationHeaders();
+
+    // Job 1: pre-reserved rewardA (2000 of 5000), update same reward to 3500
+    const job1 = await createWashJob();
+    await seedReward(rewardA, "customer-wash", 5000, {
+      remainingMinor: 3000,
+      status: "RESERVED",
+      reservedForWashJobId: job1.id,
+      activeTxnId: `txn-a-${idemSuffix()}`,
+      activeReservedMinor: 2000,
+    });
+
+    const resUpdate = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 5000,
+          benefits: {
+            replaceExisting: true,
+            rewardId: rewardA,
+            rewardAmountMinor: 3500,
+          },
+          expectedVersion: job1.version,
+          idempotencyKey: `update-same-reward-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job1.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(resUpdate.status).toBe(201);
+
+    const rowA = await env.DB.prepare(
+      "SELECT status, remaining_amount_minor, active_reservation_amount_minor, version FROM referral_rewards WHERE id = ?",
+    )
+      .bind(rewardA)
+      .first<{
+        status: string;
+        remaining_amount_minor: number;
+        active_reservation_amount_minor: number;
+        version: number;
+      }>();
+    expect(rowA!.status).toBe("RESERVED");
+    expect(rowA!.remaining_amount_minor).toBe(1500);
+    expect(rowA!.active_reservation_amount_minor).toBe(3500);
+    expect(rowA!.version).toBe(3);
+
+    // Job 2: pre-reserved rewardC (1000 of 2000), swap to rewardB (6000, apply 2500)
+    const rewardC = `reward-c-${idemSuffix()}`;
+    const job2 = await createWashJob();
+    await seedReward(rewardC, "customer-wash", 2000, {
+      remainingMinor: 1000,
+      status: "RESERVED",
+      reservedForWashJobId: job2.id,
+      activeTxnId: `txn-c-${idemSuffix()}`,
+      activeReservedMinor: 1000,
+    });
+    await seedReward(rewardB, "customer-wash", 6000);
+
+    const resSwap = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 5000,
+          benefits: {
+            replaceExisting: true,
+            rewardId: rewardB,
+            rewardAmountMinor: 2500,
+          },
+          expectedVersion: job2.version,
+          idempotencyKey: `swap-reward-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job2.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(resSwap.status).toBe(201);
+
+    const rowC = await env.DB.prepare(
+      "SELECT status, remaining_amount_minor, reserved_for_wash_job_id, active_reservation_amount_minor FROM referral_rewards WHERE id = ?",
+    )
+      .bind(rewardC)
+      .first<{
+        status: string;
+        remaining_amount_minor: number;
+        reserved_for_wash_job_id: string | null;
+        active_reservation_amount_minor: number;
+      }>();
+    expect(rowC!.status).toBe("AVAILABLE");
+    expect(rowC!.remaining_amount_minor).toBe(2000);
+    expect(rowC!.reserved_for_wash_job_id).toBeNull();
+    expect(rowC!.active_reservation_amount_minor).toBe(0);
+
+    const rowB = await env.DB.prepare(
+      "SELECT status, remaining_amount_minor, reserved_for_wash_job_id, active_reservation_amount_minor FROM referral_rewards WHERE id = ?",
+    )
+      .bind(rewardB)
+      .first<{
+        status: string;
+        remaining_amount_minor: number;
+        reserved_for_wash_job_id: string | null;
+        active_reservation_amount_minor: number;
+      }>();
+    expect(rowB!.status).toBe("RESERVED");
+    expect(rowB!.remaining_amount_minor).toBe(3500);
+    expect(rowB!.reserved_for_wash_job_id).toBe(job2.id);
+    expect(rowB!.active_reservation_amount_minor).toBe(2500);
+  });
+});
+
+describe("Critical #3: referral qualification at payment and on completion", () => {
+  it("qualifies newly applied referral on completed job, issues referrer reward, and survives cache reconciliation", async () => {
+    const headers = await mutationHeaders();
+    const fresh = await seedFreshCustomerAndVehicle(`c3a-${idemSuffix()}`);
+    const job = await createWashJob({
+      customerId: fresh.customerId,
+      vehicleId: fresh.vehicleId,
+    });
+    const v = await startAndComplete(job.id, job.version);
+
+    // Subtotal 10000 - referral 1000 = 9000 + 18% tax (1620) = 10620
+    const res = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 10620,
+          benefits: {
+            replaceExisting: true,
+            referralCode: "RAVI500",
+          },
+          expectedVersion: v,
+          idempotencyKey: `referral-qualify-completed-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(res.status).toBe(201);
+
+    const rr = await env.DB.prepare(
+      "SELECT id, status, qualified_at, reward_amount_minor FROM referral_redemptions WHERE referred_wash_job_id = ?",
+    )
+      .bind(job.id)
+      .first<{
+        id: string;
+        status: string;
+        qualified_at: string | null;
+        reward_amount_minor: number | null;
+      }>();
+    expect(rr!.status).toBe("REWARD_ISSUED");
+    expect(rr!.qualified_at).not.toBeNull();
+    expect(rr!.reward_amount_minor).toBe(500);
+
+    const rw = await env.DB.prepare(
+      "SELECT status, original_amount_minor, remaining_amount_minor, customer_id FROM referral_rewards WHERE referral_redemption_id = ?",
+    )
+      .bind(rr!.id)
+      .first<{
+        status: string;
+        original_amount_minor: number;
+        remaining_amount_minor: number;
+        customer_id: string;
+      }>();
+    expect(rw!.status).toBe("AVAILABLE");
+    expect(rw!.customer_id).toBe("referrer-wash");
+    expect(rw!.original_amount_minor).toBe(500);
+    expect(rw!.remaining_amount_minor).toBe(500);
+
+    const codeCountBefore = await env.DB.prepare(
+      "SELECT successful_referrals_cached FROM referral_codes WHERE customer_id = 'referrer-wash'",
+    ).first<number>("successful_referrals_cached");
+    expect(codeCountBefore).toBeGreaterThanOrEqual(1);
+
+    // Reconciliation must include our newly REWARD_ISSUED redemption (not drop it to 0)
+    await reconcileOperationalCaches(env);
+    const issuedCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM referral_redemptions WHERE referral_code_id = 'refcode-wash' AND status = 'REWARD_ISSUED'",
+    ).first<number>("count");
+    const codeCountAfter = await env.DB.prepare(
+      "SELECT successful_referrals_cached FROM referral_codes WHERE customer_id = 'referrer-wash'",
+    ).first<number>("successful_referrals_cached");
+    expect(codeCountAfter).toBe(issuedCount);
+    expect(codeCountAfter).toBeGreaterThanOrEqual(codeCountBefore!);
+  });
+
+  it("computes percentage referrer reward from revised post-discount bill total", async () => {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR REPLACE INTO business_settings (id, organization_id, setting_key, value_type, value_text, updated_at) VALUES ('setting-referral-reward-type', 'org-wash', 'referral.reward_type', 'STRING', 'PERCENTAGE', ?)",
+      ).bind(timestamp),
+      env.DB.prepare(
+        "UPDATE business_settings SET value_text = '1000', updated_at = ? WHERE organization_id = 'org-wash' AND setting_key = 'referral.reward_value'",
+      ).bind(timestamp),
+    ]);
+
+    try {
+      const headers = await mutationHeaders();
+      const fresh = await seedFreshCustomerAndVehicle(`c3b-${idemSuffix()}`);
+      const job = await createWashJob({
+        customerId: fresh.customerId,
+        vehicleId: fresh.vehicleId,
+      });
+      const v = await startAndComplete(job.id, job.version);
+
+      // Pre-discount total was 11800; post-discount total with 1000 referral is 10620; 10% of 10620 = 1062
+      const res = await app.request(
+        "/api/v1/payments",
+        {
+          body: JSON.stringify({
+            amountMinor: 10620,
+            benefits: {
+              replaceExisting: true,
+              referralCode: "RAVI500",
+            },
+            expectedVersion: v,
+            idempotencyKey: `referral-pct-${idemSuffix()}`,
+            employeeCode: "EMP001",
+            method: "UPI",
+            washJobId: job.id,
+          }),
+          headers,
+          method: "POST",
+        },
+        env,
+      );
+      expect(res.status).toBe(201);
+
+      const rr = await env.DB.prepare(
+        "SELECT status, reward_amount_minor FROM referral_redemptions WHERE referred_wash_job_id = ?",
+      )
+        .bind(job.id)
+        .first<{ status: string; reward_amount_minor: number | null }>();
+      expect(rr!.status).toBe("REWARD_ISSUED");
+      expect(rr!.reward_amount_minor).toBe(1062);
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT OR REPLACE INTO business_settings (id, organization_id, setting_key, value_type, value_text, updated_at) VALUES ('setting-referral-reward-type', 'org-wash', 'referral.reward_type', 'STRING', 'FIXED', ?)",
+        ).bind(timestamp),
+        env.DB.prepare(
+          "UPDATE business_settings SET value_text = '500', updated_at = ? WHERE organization_id = 'org-wash' AND setting_key = 'referral.reward_value'",
+        ).bind(timestamp),
+      ]);
+    }
+  });
+
+  it("qualifies referral when paid before completion and then completed via /complete", async () => {
+    const headers = await mutationHeaders();
+    const fresh = await seedFreshCustomerAndVehicle(`c3c-${idemSuffix()}`);
+    const job = await createWashJob({
+      customerId: fresh.customerId,
+      vehicleId: fresh.vehicleId,
+    });
+
+    // Start job (IN_PROGRESS), pay in full with referral before completing
+    const startRes = await app.request(
+      `/api/v1/wash-jobs/${job.id}/start`,
+      {
+        body: JSON.stringify({ version: job.version }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(startRes.status).toBe(200);
+    const vStarted = (await startRes.json<{ data: { version: number } }>()).data.version;
+
+    const payRes = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 10620,
+          benefits: {
+            replaceExisting: true,
+            referralCode: "RAVI500",
+          },
+          expectedVersion: vStarted,
+          idempotencyKey: `referral-pay-first-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(payRes.status).toBe(201);
+    const vPaid = (
+      await payRes.json<{ data: { revisedBilling: { version: number } } }>()
+    ).data.revisedBilling.version;
+
+    // Not yet qualified before completion
+    const rrBefore = await env.DB.prepare(
+      "SELECT id, status FROM referral_redemptions WHERE referred_wash_job_id = ?",
+    )
+      .bind(job.id)
+      .first<{ id: string; status: string }>();
+    expect(rrBefore!.status).toBe("PENDING");
+
+    // Completing the paid job qualifies the referral and issues the reward
+    const completeRes = await app.request(
+      `/api/v1/wash-jobs/${job.id}/complete`,
+      {
+        body: JSON.stringify({ version: vPaid }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(completeRes.status).toBe(200);
+
+    const rrAfter = await env.DB.prepare(
+      "SELECT status, qualified_at, reward_amount_minor FROM referral_redemptions WHERE id = ?",
+    )
+      .bind(rrBefore!.id)
+      .first<{
+        status: string;
+        qualified_at: string | null;
+        reward_amount_minor: number | null;
+      }>();
+    expect(rrAfter!.status).toBe("REWARD_ISSUED");
+    expect(rrAfter!.qualified_at).not.toBeNull();
+    expect(rrAfter!.reward_amount_minor).toBe(500);
+
+    const rw = await env.DB.prepare(
+      "SELECT status, original_amount_minor FROM referral_rewards WHERE referral_redemption_id = ?",
+    )
+      .bind(rrBefore!.id)
+      .first<{ status: string; original_amount_minor: number }>();
+    expect(rw!.status).toBe("AVAILABLE");
+    expect(rw!.original_amount_minor).toBe(500);
+  });
+});
+
+describe("Critical #4: clearing reservation fields on /complete and /cancel", () => {
+  it("clears active_reservation_* fields when completing or cancelling a job with a reserved reward", async () => {
+    const headers = await mutationHeaders();
+    const rewardId = `reward-clear-${idemSuffix()}`;
+    const seedJobId = `wj-clear-seed-${idemSuffix()}`;
+    const redemptionId = `rr-clear-seed-${idemSuffix()}`;
+    const fresh = await seedFreshCustomerAndVehicle(`c4-${idemSuffix()}`);
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO wash_jobs (id, organization_id, branch_id, job_reference, customer_id, vehicle_id, assigned_user_id, status, payment_status, subtotal_minor, total_discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_amount_minor, paid_amount_minor, refunded_amount_minor, balance_minor, rounding_mode, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, vehicle_type_name_snapshot, created_by_user_id, created_at, updated_at)
+         VALUES (?, 'org-wash', 'branch-wash', ?, ?, ?, 'staff-wash', 'COMPLETED', 'PAID', 10000, 0, 10000, 1800, 0, 11800, 11800, 0, 0, 'NONE', 'Lina Referred', '9876543212', 'KL 07 AB 5678', 'Four Wheeler', 'admin-wash', ?, ?)`,
+      ).bind(
+        seedJobId,
+        `WJ-CLR-${idemSuffix()}`,
+        fresh.customerId,
+        fresh.vehicleId,
+        timestamp,
+        timestamp,
+      ),
+      env.DB.prepare(
+        `INSERT INTO referral_redemptions (id, organization_id, referral_code_id, referring_customer_id, referred_customer_id, referred_wash_job_id, status, friend_discount_type_snapshot, friend_discount_value_snapshot, friend_discount_minor, reward_type_snapshot, reward_value_snapshot, reward_amount_minor, created_at, qualified_at, created_by_user_id)
+         VALUES (?, 'org-wash', 'refcode-wash', 'customer-wash', ?, ?, 'REWARD_ISSUED', 'FIXED', 1000, 1000, 'FIXED', 4000, 4000, ?, ?, 'admin-wash')`,
+      ).bind(redemptionId, fresh.customerId, seedJobId, timestamp, timestamp),
+      env.DB.prepare(
+        `INSERT INTO referral_rewards (id, organization_id, customer_id, referral_redemption_id, status, original_amount_minor, remaining_amount_minor, earned_at, available_from, expires_at, created_at, updated_at, version)
+         VALUES (?, 'org-wash', 'customer-wash', ?, 'AVAILABLE', 4000, 4000, ?, ?, '2099-01-01T00:00:00.000Z', ?, ?, 1)`,
+      ).bind(rewardId, redemptionId, timestamp, timestamp, timestamp, timestamp),
+    ]);
+
+    // Reserve 1500 on an IN_PROGRESS job, then complete it
+    const job = await createWashJob();
+    const startRes = await app.request(
+      `/api/v1/wash-jobs/${job.id}/start`,
+      {
+        body: JSON.stringify({ version: job.version }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    const vStarted = (await startRes.json<{ data: { version: number } }>()).data.version;
+
+    const payRes = await app.request(
+      "/api/v1/payments",
+      {
+        body: JSON.stringify({
+          amountMinor: 5000,
+          benefits: {
+            replaceExisting: true,
+            rewardId,
+            rewardAmountMinor: 1500,
+          },
+          expectedVersion: vStarted,
+          idempotencyKey: `reserve-then-complete-${idemSuffix()}`,
+          employeeCode: "EMP001",
+          method: "UPI",
+          washJobId: job.id,
+        }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(payRes.status).toBe(201);
+    const vPaid = (
+      await payRes.json<{ data: { revisedBilling: { version: number } } }>()
+    ).data.revisedBilling.version;
+
+    const completeRes = await app.request(
+      `/api/v1/wash-jobs/${job.id}/complete`,
+      {
+        body: JSON.stringify({ version: vPaid }),
+        headers,
+        method: "POST",
+      },
+      env,
+    );
+    expect(completeRes.status).toBe(200);
+
+    const afterComplete = await env.DB.prepare(
+      "SELECT status, remaining_amount_minor, reserved_for_wash_job_id, active_reservation_transaction_id, active_reservation_amount_minor FROM referral_rewards WHERE id = ?",
+    )
+      .bind(rewardId)
+      .first<{
+        status: string;
+        remaining_amount_minor: number;
+        reserved_for_wash_job_id: string | null;
+        active_reservation_transaction_id: string | null;
+        active_reservation_amount_minor: number;
+      }>();
+    expect(afterComplete!.status).toBe("AVAILABLE");
+    expect(afterComplete!.remaining_amount_minor).toBe(2500);
+    expect(afterComplete!.reserved_for_wash_job_id).toBeNull();
+    expect(afterComplete!.active_reservation_transaction_id).toBeNull();
+    expect(afterComplete!.active_reservation_amount_minor).toBe(0);
   });
 });

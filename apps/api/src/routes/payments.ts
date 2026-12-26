@@ -532,7 +532,12 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
       discountMinor: number;
       referrerCustomerId: string;
     };
-    type RewardInfo = { id: string; amountMinor: number; version: number };
+    type RewardInfo = {
+      id: string;
+      amountMinor: number;
+      effectiveBalanceMinor: number;
+      version: number;
+    };
 
     let newCoupon: CouponInfo | null = null;
     let prevCouponCount = 0;
@@ -749,6 +754,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
       newReward = {
         id: reward.id as string,
         amountMinor: rewardDiscountMinor,
+        effectiveBalanceMinor: effBalance,
         version: reward.version as number,
       };
     }
@@ -826,10 +832,16 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
     });
     revisedTotal = bill.totalAmountMinor;
 
-    // Early computations for referral qualification
+    // Early computations for referral qualification & completed-job finalization
+    const newReferralRedemptionId =
+      referralChanged && newReferral ? crypto.randomUUID() : null;
     const effectiveReferralId = referralChanged
-      ? null
+      ? newReferralRedemptionId
       : (existingReferral?.redemptionId ?? null);
+    const effectiveReferrerCustomerId = referralChanged
+      ? (newReferral?.referrerCustomerId ?? null)
+      : (existingReferral?.customer_id ?? null);
+    const jobAlreadyCompleted = job.status === "COMPLETED";
     const paymentStatus =
       bill.totalAmountMinor === 0
         ? "PAID"
@@ -905,15 +917,15 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
     let prevReferralCount = 0;
     if (
       effectiveReferralId &&
+      effectiveReferrerCustomerId &&
       paymentStatus === "PAID" &&
-      job.status === "COMPLETED" &&
-      existingReferral
+      job.status === "COMPLETED"
     ) {
       prevReferralCount =
         (await c.env.DB.prepare(
           "SELECT successful_referrals_cached FROM referral_codes WHERE customer_id = ? AND organization_id = ?",
         )
-          .bind(existingReferral.customer_id, auth.organizationId)
+          .bind(effectiveReferrerCustomerId, auth.organizationId)
           .first<number>("successful_referrals_cached")) ?? 0;
     }
 
@@ -1111,22 +1123,45 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
     // 13-14. Acquisition mutations + verification guards
     if (couponChanged && newCoupon) {
       const crId = crypto.randomUUID();
+      if (jobAlreadyCompleted) {
+        statements.push(
+          c.env.DB.prepare(
+            "INSERT INTO coupon_redemptions (id, coupon_id, customer_id, wash_job_id, status, original_amount_minor, discount_amount_minor, coupon_code_snapshot, discount_type_snapshot, discount_value_snapshot, reserved_at, redeemed_at, created_by_user_id) VALUES (?, ?, ?, ?, 'REDEEMED', ?, ?, ?, ?, ?, ?, ?, ?)",
+          ).bind(
+            crId,
+            newCoupon.id,
+            job.customer_id,
+            job.id,
+            job.subtotal_minor,
+            bill.couponDiscountMinor,
+            newCoupon.code,
+            newCoupon.discountType,
+            newCoupon.discountValue,
+            now,
+            now,
+            auth.userId,
+          ),
+        );
+      } else {
+        statements.push(
+          c.env.DB.prepare(
+            "INSERT INTO coupon_redemptions (id, coupon_id, customer_id, wash_job_id, status, original_amount_minor, discount_amount_minor, coupon_code_snapshot, discount_type_snapshot, discount_value_snapshot, reserved_at, created_by_user_id) VALUES (?, ?, ?, ?, 'RESERVED', ?, ?, ?, ?, ?, ?, ?)",
+          ).bind(
+            crId,
+            newCoupon.id,
+            job.customer_id,
+            job.id,
+            job.subtotal_minor,
+            bill.couponDiscountMinor,
+            newCoupon.code,
+            newCoupon.discountType,
+            newCoupon.discountValue,
+            now,
+            auth.userId,
+          ),
+        );
+      }
       statements.push(
-        c.env.DB.prepare(
-          "INSERT INTO coupon_redemptions (id, coupon_id, customer_id, wash_job_id, status, original_amount_minor, discount_amount_minor, coupon_code_snapshot, discount_type_snapshot, discount_value_snapshot, reserved_at, created_by_user_id) VALUES (?, ?, ?, ?, 'RESERVED', ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(
-          crId,
-          newCoupon.id,
-          job.customer_id,
-          job.id,
-          job.subtotal_minor,
-          bill.couponDiscountMinor,
-          newCoupon.code,
-          newCoupon.discountType,
-          newCoupon.discountValue,
-          now,
-          auth.userId,
-        ),
         c.env.DB.prepare(
           "UPDATE coupons SET total_usage_count_cached = total_usage_count_cached + 1, updated_at = ?, version = version + 1 WHERE id = ?",
         ).bind(now, newCoupon.id),
@@ -1143,12 +1178,12 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         ),
       );
     }
-    if (referralChanged && newReferral) {
+    if (referralChanged && newReferral && newReferralRedemptionId !== null) {
       statements.push(
         c.env.DB.prepare(
           "INSERT INTO referral_redemptions (id, organization_id, referral_code_id, referring_customer_id, referred_customer_id, referred_wash_job_id, status, friend_discount_type_snapshot, friend_discount_value_snapshot, friend_discount_minor, reward_type_snapshot, reward_value_snapshot, created_at, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
         ).bind(
-          crypto.randomUUID(),
+          newReferralRedemptionId,
           auth.organizationId,
           newReferral.codeId,
           newReferral.referrerCustomerId,
@@ -1165,53 +1200,103 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
       );
     }
     if (rewardChanged && newReward) {
-      const newBalance =
-        (existingReward
-          ? existingReward.remaining_amount_minor +
-            (existingReward.active_reservation_amount_minor ?? 0)
-          : newReward.amountMinor) - newReward.amountMinor;
-      statements.push(
-        c.env.DB.prepare(
-          "UPDATE referral_rewards SET status = 'RESERVED', reserved_for_wash_job_id = ?, active_reservation_transaction_id = ?, active_reservation_amount_minor = ?, remaining_amount_minor = remaining_amount_minor - ?, updated_at = ?, version = version + 1 WHERE id = ? AND status IN ('AVAILABLE','RESERVED') AND version = ? AND remaining_amount_minor + CASE WHEN reserved_for_wash_job_id = ? THEN active_reservation_amount_minor ELSE 0 END >= ?",
-        ).bind(
-          job.id,
-          rewardTxnId,
-          newReward.amountMinor,
-          newReward.amountMinor,
-          now,
-          newReward.id,
-          newReward.version,
-          job.id,
-          newReward.amountMinor,
-        ),
-        c.env.DB.prepare(
-          "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at) SELECT ?, id, customer_id, ?, 'RESERVE', ?, remaining_amount_minor, ?, ? FROM referral_rewards WHERE id = ? AND reserved_for_wash_job_id = ?",
-        ).bind(
-          rewardTxnId,
-          job.id,
-          newReward.amountMinor,
-          auth.userId,
-          now,
-          newReward.id,
-          job.id,
-        ),
-      );
-      statements.push(
-        c.env.DB.prepare(
-          `INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REWARD_RESERVATION_APPLIED', CASE WHEN EXISTS (SELECT 1 FROM referral_rewards WHERE id = ? AND organization_id = ? AND customer_id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ? AND active_reservation_transaction_id = ? AND active_reservation_amount_minor = ? AND remaining_amount_minor = ? AND version = ?) THEN 1 ELSE 0 END, ?)`,
-        ).bind(
-          operationId,
-          newReward.id,
-          auth.organizationId,
-          job.customer_id,
-          job.id,
-          rewardTxnId,
-          newReward.amountMinor,
-          newBalance,
-          newReward.version + 1,
-          now,
-        ),
-      );
+      const expectedRemainingMinor =
+        newReward.effectiveBalanceMinor - newReward.amountMinor;
+      const sameRewardUpdated =
+        existingReward !== null && existingReward.id === newReward.id;
+      const preStep14Version = sameRewardUpdated
+        ? newReward.version + 1
+        : newReward.version;
+      const postStep14Version = preStep14Version + 1;
+
+      if (jobAlreadyCompleted) {
+        const finalRewardStatus =
+          expectedRemainingMinor === 0 ? "USED" : "AVAILABLE";
+        statements.push(
+          c.env.DB.prepare(
+            "UPDATE referral_rewards SET status = ?, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, remaining_amount_minor = remaining_amount_minor - ?, used_at = CASE WHEN ? = 0 THEN ? ELSE used_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status IN ('AVAILABLE','RESERVED') AND version = ? AND remaining_amount_minor + CASE WHEN reserved_for_wash_job_id = ? THEN active_reservation_amount_minor ELSE 0 END >= ?",
+          ).bind(
+            finalRewardStatus,
+            newReward.amountMinor,
+            expectedRemainingMinor,
+            now,
+            now,
+            newReward.id,
+            preStep14Version,
+            job.id,
+            newReward.amountMinor,
+          ),
+          c.env.DB.prepare(
+            "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at) SELECT ?, id, customer_id, ?, 'REDEEM', ?, remaining_amount_minor, ?, ? FROM referral_rewards WHERE id = ? AND organization_id = ? AND version = ?",
+          ).bind(
+            rewardTxnId,
+            job.id,
+            newReward.amountMinor,
+            auth.userId,
+            now,
+            newReward.id,
+            auth.organizationId,
+            postStep14Version,
+          ),
+        );
+        statements.push(
+          c.env.DB.prepare(
+            `INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REWARD_RESERVATION_APPLIED', CASE WHEN EXISTS (SELECT 1 FROM referral_rewards WHERE id = ? AND organization_id = ? AND customer_id = ? AND status = ? AND reserved_for_wash_job_id IS NULL AND active_reservation_transaction_id IS NULL AND active_reservation_amount_minor = 0 AND remaining_amount_minor = ? AND version = ?) THEN 1 ELSE 0 END, ?)`,
+          ).bind(
+            operationId,
+            newReward.id,
+            auth.organizationId,
+            job.customer_id,
+            finalRewardStatus,
+            expectedRemainingMinor,
+            postStep14Version,
+            now,
+          ),
+        );
+      } else {
+        statements.push(
+          c.env.DB.prepare(
+            "UPDATE referral_rewards SET status = 'RESERVED', reserved_for_wash_job_id = ?, active_reservation_transaction_id = ?, active_reservation_amount_minor = ?, remaining_amount_minor = remaining_amount_minor - ?, updated_at = ?, version = version + 1 WHERE id = ? AND status IN ('AVAILABLE','RESERVED') AND version = ? AND remaining_amount_minor + CASE WHEN reserved_for_wash_job_id = ? THEN active_reservation_amount_minor ELSE 0 END >= ?",
+          ).bind(
+            job.id,
+            rewardTxnId,
+            newReward.amountMinor,
+            newReward.amountMinor,
+            now,
+            newReward.id,
+            preStep14Version,
+            job.id,
+            newReward.amountMinor,
+          ),
+          c.env.DB.prepare(
+            "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at) SELECT ?, id, customer_id, ?, 'RESERVE', ?, remaining_amount_minor, ?, ? FROM referral_rewards WHERE id = ? AND reserved_for_wash_job_id = ?",
+          ).bind(
+            rewardTxnId,
+            job.id,
+            newReward.amountMinor,
+            auth.userId,
+            now,
+            newReward.id,
+            job.id,
+          ),
+        );
+        statements.push(
+          c.env.DB.prepare(
+            `INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REWARD_RESERVATION_APPLIED', CASE WHEN EXISTS (SELECT 1 FROM referral_rewards WHERE id = ? AND organization_id = ? AND customer_id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ? AND active_reservation_transaction_id = ? AND active_reservation_amount_minor = ? AND remaining_amount_minor = ? AND version = ?) THEN 1 ELSE 0 END, ?)`,
+          ).bind(
+            operationId,
+            newReward.id,
+            auth.organizationId,
+            job.customer_id,
+            job.id,
+            rewardTxnId,
+            newReward.amountMinor,
+            expectedRemainingMinor,
+            postStep14Version,
+            now,
+          ),
+        );
+      }
     }
 
     // 15. Payment INSERT (only if total > 0)
@@ -1294,31 +1379,11 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
     // 18. Referral qualification (if PAID + COMPLETED + effective referral exists)
     if (
       effectiveReferralId &&
+      effectiveReferrerCustomerId &&
       paymentStatus === "PAID" &&
       job.status === "COMPLETED"
     ) {
-      // Guard: referral is still PENDING
-      statements.push(
-        c.env.DB.prepare(
-          "INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REFERRAL_QUALIFICATION_ELIGIBLE', CASE WHEN EXISTS (SELECT 1 FROM referral_redemptions WHERE id = ? AND referred_wash_job_id = ? AND status = 'PENDING') THEN 1 ELSE 0 END, ?)",
-        ).bind(operationId, effectiveReferralId, job.id, now),
-      );
-
-      // PENDING → QUALIFIED
-      statements.push(
-        c.env.DB.prepare(
-          "UPDATE referral_redemptions SET status = 'QUALIFIED', qualified_at = ? WHERE id = ? AND referred_wash_job_id = ? AND status = 'PENDING'",
-        ).bind(now, effectiveReferralId, job.id),
-      );
-
-      // REFERRAL_QUALIFICATION_APPLIED guard
-      statements.push(
-        c.env.DB.prepare(
-          "INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REFERRAL_QUALIFICATION_APPLIED', CASE WHEN EXISTS (SELECT 1 FROM referral_redemptions WHERE id = ? AND referred_wash_job_id = ? AND status = 'QUALIFIED' AND qualified_at = ?) THEN 1 ELSE 0 END, ?)",
-        ).bind(operationId, effectiveReferralId, job.id, now, now),
-      );
-
-      // Create referral reward
+      // Compute referral reward from revised post-discount bill total
       const rewardId = crypto.randomUUID();
       const rewardType = stringSetting(
         settings,
@@ -1342,9 +1407,37 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
       const calculated =
         rewardType === "FIXED"
           ? rewardValue
-          : Math.floor((job.total_amount_minor * rewardValue + 5000) / 10000);
+          : Math.floor((bill.totalAmountMinor * rewardValue + 5000) / 10000);
       const rewardAmount =
         maximum > 0 ? Math.min(calculated, maximum) : calculated;
+
+      // Guard: referral is still PENDING
+      statements.push(
+        c.env.DB.prepare(
+          "INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REFERRAL_QUALIFICATION_ELIGIBLE', CASE WHEN EXISTS (SELECT 1 FROM referral_redemptions WHERE id = ? AND referred_wash_job_id = ? AND status = 'PENDING') THEN 1 ELSE 0 END, ?)",
+        ).bind(operationId, effectiveReferralId, job.id, now),
+      );
+
+      // PENDING → REWARD_ISSUED
+      statements.push(
+        c.env.DB.prepare(
+          "UPDATE referral_redemptions SET status = 'REWARD_ISSUED', qualified_at = ?, reward_amount_minor = ? WHERE id = ? AND referred_wash_job_id = ? AND status = 'PENDING'",
+        ).bind(now, rewardAmount, effectiveReferralId, job.id),
+      );
+
+      // REFERRAL_QUALIFICATION_APPLIED guard
+      statements.push(
+        c.env.DB.prepare(
+          "INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REFERRAL_QUALIFICATION_APPLIED', CASE WHEN EXISTS (SELECT 1 FROM referral_redemptions WHERE id = ? AND referred_wash_job_id = ? AND status = 'REWARD_ISSUED' AND qualified_at = ? AND reward_amount_minor = ?) THEN 1 ELSE 0 END, ?)",
+        ).bind(
+          operationId,
+          effectiveReferralId,
+          job.id,
+          now,
+          rewardAmount,
+          now,
+        ),
+      );
 
       statements.push(
         c.env.DB.prepare(
@@ -1352,7 +1445,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         ).bind(
           rewardId,
           auth.organizationId,
-          existingReferral!.customer_id,
+          effectiveReferrerCustomerId,
           effectiveReferralId,
           rewardAmount,
           rewardAmount,
@@ -1367,7 +1460,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         ).bind(
           crypto.randomUUID(),
           rewardId,
-          existingReferral!.customer_id,
+          effectiveReferrerCustomerId,
           job.id,
           rewardAmount,
           rewardAmount,
@@ -1376,7 +1469,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         ),
         c.env.DB.prepare(
           "UPDATE referral_codes SET successful_referrals_cached = successful_referrals_cached + 1, updated_at = ? WHERE customer_id = ? AND organization_id = ?",
-        ).bind(now, existingReferral!.customer_id, auth.organizationId),
+        ).bind(now, effectiveReferrerCustomerId, auth.organizationId),
       );
 
       // REFERRAL_REWARD_CREATED guard
@@ -1389,7 +1482,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
           operationId,
           rewardId,
           auth.organizationId,
-          existingReferral!.customer_id,
+          effectiveReferrerCustomerId,
           effectiveReferralId,
           rewardAmount,
           now,
@@ -1411,7 +1504,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
           "INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at) VALUES (?, 'REFERRAL_COUNT_INCREMENT_APPLIED', CASE WHEN EXISTS (SELECT 1 FROM referral_codes WHERE customer_id = ? AND organization_id = ? AND successful_referrals_cached = ?) THEN 1 ELSE 0 END, ?)",
         ).bind(
           operationId,
-          existingReferral!.customer_id,
+          effectiveReferrerCustomerId,
           auth.organizationId,
           prevReferralCount + 1,
           now,
@@ -1656,7 +1749,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
           : null,
         referral: newReferral
           ? {
-              redemptionId: "new",
+              redemptionId: effectiveReferralId,
               code: newReferral.code,
               discountMinor: bill.referralDiscountMinor,
             }

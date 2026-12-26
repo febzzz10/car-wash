@@ -938,10 +938,15 @@ washJobRoutes.post(
       );
     const auth = c.get("auth");
     const job = await c.env.DB.prepare(
-      "SELECT id, organization_id, status, version FROM wash_jobs WHERE id = ? AND organization_id = ?",
+      "SELECT id, organization_id, status, version, payment_status, total_amount_minor FROM wash_jobs WHERE id = ? AND organization_id = ?",
     )
       .bind(c.req.param("id"), auth.organizationId)
-      .first<JobRow>();
+      .first<
+        JobRow & {
+          readonly payment_status: string;
+          readonly total_amount_minor: number;
+        }
+      >();
     if (job === null)
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "Wash job not found.");
     if (job.version !== parsed.data.version)
@@ -1024,7 +1029,7 @@ washJobRoutes.post(
     if (reservedReward !== null) {
       statements.push(
         c.env.DB.prepare(
-          "UPDATE referral_rewards SET status = CASE WHEN remaining_amount_minor = 0 THEN 'USED' ELSE 'AVAILABLE' END, reserved_for_wash_job_id = NULL, used_at = CASE WHEN remaining_amount_minor = 0 THEN ? ELSE used_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ?",
+          "UPDATE referral_rewards SET status = CASE WHEN remaining_amount_minor = 0 THEN 'USED' ELSE 'AVAILABLE' END, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, used_at = CASE WHEN remaining_amount_minor = 0 THEN ? ELSE used_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ?",
         ).bind(now, now, reservedReward.id, job.id),
         c.env.DB.prepare(
           "INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at) VALUES (?, ?, ?, ?, 'REDEEM', ?, ?, ?, ?)",
@@ -1039,6 +1044,109 @@ washJobRoutes.post(
           now,
         ),
       );
+    }
+    if (job.payment_status === "PAID") {
+      const pendingReferral = await c.env.DB.prepare(
+        `SELECT rr.id, rr.referring_customer_id, rr.reward_type_snapshot,
+          rr.reward_value_snapshot
+         FROM referral_redemptions rr
+         LEFT JOIN referral_rewards rw ON rw.referral_redemption_id = rr.id
+         WHERE rr.referred_wash_job_id = ? AND rr.status IN ('PENDING', 'QUALIFIED')
+           AND rw.id IS NULL`,
+      )
+        .bind(job.id)
+        .first<{
+          id: string;
+          referring_customer_id: string;
+          reward_type_snapshot: "FIXED" | "PERCENTAGE";
+          reward_value_snapshot: number;
+        }>();
+      if (pendingReferral !== null) {
+        const settings = await loadSettings(
+          c.env,
+          auth.organizationId,
+          auth.branchId,
+        );
+        const calculated =
+          pendingReferral.reward_type_snapshot === "FIXED"
+            ? pendingReferral.reward_value_snapshot
+            : Math.floor(
+                (job.total_amount_minor *
+                  pendingReferral.reward_value_snapshot +
+                  5000) /
+                  10_000,
+              );
+        const maximum = integerSetting(
+          settings,
+          "referral.reward_maximum_minor",
+          0,
+        );
+        const rewardAmount =
+          maximum > 0 ? Math.min(calculated, maximum) : calculated;
+        const rewardId = crypto.randomUUID();
+        const expiryDays = Math.max(
+          1,
+          integerSetting(settings, "referral.reward_expiry_days", 90),
+        );
+        const expiresAt = new Date(
+          Date.parse(now) + expiryDays * 86_400_000,
+        ).toISOString();
+        statements.push(
+          c.env.DB.prepare(
+            "UPDATE referral_redemptions SET status = 'REWARD_ISSUED', qualified_at = ?, reward_amount_minor = ? WHERE id = ? AND status IN ('PENDING', 'QUALIFIED') AND EXISTS (SELECT 1 FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?)",
+          ).bind(
+            now,
+            rewardAmount,
+            pendingReferral.id,
+            job.id,
+            job.version + 1,
+          ),
+          c.env.DB.prepare(
+            `INSERT INTO referral_rewards (id, organization_id, customer_id, referral_redemption_id, status, original_amount_minor, remaining_amount_minor, earned_at, available_from, expires_at, created_at, updated_at)
+             SELECT ?, ?, ?, ?, 'AVAILABLE', ?, ?, ?, ?, ?, ?, ?
+             FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?`,
+          ).bind(
+            rewardId,
+            auth.organizationId,
+            pendingReferral.referring_customer_id,
+            pendingReferral.id,
+            rewardAmount,
+            rewardAmount,
+            now,
+            now,
+            expiresAt,
+            now,
+            now,
+            job.id,
+            job.version + 1,
+          ),
+          c.env.DB.prepare(
+            `INSERT INTO referral_reward_transactions (id, referral_reward_id, customer_id, wash_job_id, transaction_type, amount_minor, balance_after_minor, performed_by_user_id, created_at)
+             SELECT ?, ?, ?, ?, 'EARN', ?, ?, ?, ?
+             FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?`,
+          ).bind(
+            crypto.randomUUID(),
+            rewardId,
+            pendingReferral.referring_customer_id,
+            job.id,
+            rewardAmount,
+            rewardAmount,
+            auth.userId,
+            now,
+            job.id,
+            job.version + 1,
+          ),
+          c.env.DB.prepare(
+            "UPDATE referral_codes SET successful_referrals_cached = successful_referrals_cached + 1, updated_at = ? WHERE customer_id = ? AND organization_id = ? AND EXISTS (SELECT 1 FROM wash_jobs WHERE id = ? AND status = 'COMPLETED' AND version = ?)",
+          ).bind(
+            now,
+            pendingReferral.referring_customer_id,
+            auth.organizationId,
+            job.id,
+            job.version + 1,
+          ),
+        );
+      }
     }
     await c.env.DB.batch(statements);
     if (
@@ -1157,7 +1265,7 @@ washJobRoutes.post(
     if (reservedReward !== null) {
       statements.push(
         c.env.DB.prepare(
-          "UPDATE referral_rewards SET status = 'AVAILABLE', remaining_amount_minor = remaining_amount_minor + ?, reserved_for_wash_job_id = NULL, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ?",
+          "UPDATE referral_rewards SET status = 'AVAILABLE', remaining_amount_minor = remaining_amount_minor + ?, reserved_for_wash_job_id = NULL, active_reservation_transaction_id = NULL, active_reservation_amount_minor = 0, updated_at = ?, version = version + 1 WHERE id = ? AND status = 'RESERVED' AND reserved_for_wash_job_id = ?",
         ).bind(
           reservedReward.reserved_amount_minor,
           now,

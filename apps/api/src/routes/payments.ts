@@ -9,6 +9,7 @@ import {
   normalizeEmployeeCode,
   validateCoupon,
   validateReferral,
+  validateWashCardRedemption,
 } from "@washpro/domain";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -28,6 +29,14 @@ import {
   loadSettings,
   stringSetting,
 } from "../services/settings";
+import {
+  buildWashCardReversalStatements,
+  buildWashCardStampStatements,
+  getLiveWashCardForVehicle,
+  loadWashCardConfig,
+  resolveWashCardRewardPriceMinor,
+  type WashCardRow,
+} from "../services/wash-cards";
 import type { AppBindings } from "../types";
 
 const refundSchema = z.object({
@@ -56,6 +65,7 @@ interface FinancialJob {
   readonly subtotal_minor: number;
   readonly tax_rate_basis_points: number | null;
   readonly total_amount_minor: number;
+  readonly vehicle_id: string;
   readonly version: number;
 }
 
@@ -392,7 +402,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
   const job = await c.env.DB.prepare(
     `SELECT id, branch_id, organization_id, status, payment_status,
       total_amount_minor, paid_amount_minor, refunded_amount_minor, balance_minor,
-      billing_locked_at, customer_id, subtotal_minor, manual_discount_minor,
+      billing_locked_at, customer_id, vehicle_id, subtotal_minor, manual_discount_minor,
       manual_discount_reason, coupon_discount_minor, referral_discount_minor,
       reward_discount_minor, rounding_mode, tax_rate_basis_points, version
      FROM wash_jobs WHERE id = ? AND organization_id = ? AND branch_id = ?`,
@@ -817,11 +827,75 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
       (benefits.manualDiscountReason ?? null) !==
         (job.manual_discount_reason ?? null);
 
+    // Wash Card validation
+    let washCardDiscountMinor = 0;
+    let redeemedWashCard: WashCardRow | null = null;
+    if (benefits.useWashCard === true) {
+      const wcConfig = await loadWashCardConfig(
+        c.env,
+        auth.organizationId,
+        auth.branchId,
+      );
+      const liveCard = await getLiveWashCardForVehicle(
+        c.env,
+        auth.organizationId,
+        job.vehicle_id,
+      );
+      const hasOtherBenefits =
+        couponDiscountMinor > 0 ||
+        referralDiscountMinor > 0 ||
+        rewardDiscountMinor > 0 ||
+        benefits.manualDiscountMinor > 0;
+      const rewardPriceMinor = await resolveWashCardRewardPriceMinor(
+        c.env,
+        auth.organizationId,
+        job.id,
+        job.vehicle_id,
+        job.subtotal_minor,
+        liveCard?.reward_service_id ?? wcConfig.rewardServiceId,
+      );
+      const wcv = validateWashCardRedemption(
+        liveCard !== null
+          ? {
+              status: liveCard.status,
+              stampsEarned: liveCard.stamps_earned,
+              stampsRequired: liveCard.stamps_required,
+              rewardServiceName: liveCard.reward_service_name_snapshot,
+              expiresAt: liveCard.expires_at,
+            }
+          : null,
+        wcConfig,
+        {
+          nowIso: new Date().toISOString(),
+          subtotalMinor: job.subtotal_minor,
+          rewardServicePriceMinor: rewardPriceMinor,
+          hasOtherBenefits,
+        },
+      );
+      if (!wcv.valid) {
+        throw new ApiError(
+          422,
+          wcv.reason,
+          wcv.reason === "WASH_CARD_STACKING_NOT_ALLOWED"
+            ? "Wash Card free wash cannot be combined with other discounts."
+            : wcv.reason === "WASH_CARD_EXPIRED"
+              ? "This Wash Card has expired."
+              : wcv.reason === "WASH_CARD_DISABLED"
+                ? "Wash Card is disabled for this business."
+                : "No ready Wash Card reward is available for this vehicle.",
+          { "benefits.useWashCard": "Wash Card cannot be applied." },
+        );
+      }
+      washCardDiscountMinor = wcv.discountMinor;
+      redeemedWashCard = liveCard;
+    }
+
     // Calculate bill
     const taxRate = booleanSetting(settings, "tax.enabled", true)
       ? integerSetting(settings, "tax.rate_basis_points", 0)
       : 0;
     const bill = calculateBill({
+      washCardDiscountMinor,
       couponDiscountMinor,
       referralDiscountMinor,
       rewardDiscountMinor,
@@ -1335,11 +1409,12 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
     // 16. Consolidated wash_jobs UPDATE
     statements.push(
       c.env.DB.prepare(
-        `UPDATE wash_jobs SET coupon_discount_minor = ?, referral_discount_minor = ?, reward_discount_minor = ?, manual_discount_minor = ?, manual_discount_reason = ?, total_discount_minor = ?, taxable_amount_minor = ?, tax_minor = ?, rounding_minor = ?, total_amount_minor = ?, paid_amount_minor = ?, refunded_amount_minor = ?, balance_minor = ?, payment_status = ?, billing_locked_at = COALESCE(billing_locked_at, ?), updated_by_user_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?`,
+        `UPDATE wash_jobs SET wash_card_discount_minor = ?, coupon_discount_minor = ?, referral_discount_minor = ?, reward_discount_minor = ?, manual_discount_minor = ?, manual_discount_reason = ?, total_discount_minor = ?, taxable_amount_minor = ?, tax_minor = ?, rounding_minor = ?, total_amount_minor = ?, paid_amount_minor = ?, refunded_amount_minor = ?, balance_minor = ?, payment_status = ?, billing_locked_at = COALESCE(billing_locked_at, ?), updated_by_user_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?`,
       ).bind(
+        bill.washCardDiscountMinor,
         bill.couponDiscountMinor,
         bill.referralDiscountMinor,
-        bill.rewardDiscountMinor,
+        bill.rewardDiscountMinor + bill.washCardDiscountMinor,
         bill.manualDiscountMinor,
         benefits.manualDiscountReason ?? null,
         bill.totalDiscountMinor,
@@ -1359,6 +1434,70 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         job.version,
       ),
     );
+
+    // 16b. Wash Card redemption OR automatic stamp (if PAID + COMPLETED)
+    if (redeemedWashCard !== null) {
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE wash_cards
+           SET status = 'REDEEMED', redeemed_at = ?, redeemed_wash_job_id = ?,
+               updated_at = ?, version = version + 1
+           WHERE id = ? AND organization_id = ? AND status = 'REWARD_READY' AND version = ?`,
+        ).bind(
+          now,
+          job.id,
+          now,
+          redeemedWashCard.id,
+          auth.organizationId,
+          redeemedWashCard.version,
+        ),
+        c.env.DB.prepare(
+          `INSERT INTO wash_card_stamps (id, organization_id, wash_card_id, wash_job_id, event_type, created_by_user_id, created_at)
+           VALUES (?, ?, ?, ?, 'REDEEM', ?, ?)`,
+        ).bind(
+          crypto.randomUUID(),
+          auth.organizationId,
+          redeemedWashCard.id,
+          job.id,
+          auth.userId,
+          now,
+        ),
+        c.env.DB.prepare(
+          `INSERT INTO financial_operation_guards (operation_id, guard_name, passed, created_at)
+           VALUES (?, 'WASH_CARD_REDEEMED',
+             CASE WHEN EXISTS (SELECT 1 FROM wash_cards WHERE id = ? AND organization_id = ? AND status = 'REDEEMED' AND redeemed_wash_job_id = ? AND version = ?) THEN 1 ELSE 0 END, ?)`,
+        ).bind(
+          operationId,
+          redeemedWashCard.id,
+          auth.organizationId,
+          job.id,
+          redeemedWashCard.version + 1,
+          now,
+        ),
+        auditStatement(c.env, {
+          action: "WASH_CARD_REDEEMED",
+          auth,
+          next: {
+            washCardId: redeemedWashCard.id,
+            discountMinor: bill.washCardDiscountMinor,
+            rewardServiceName: redeemedWashCard.reward_service_name_snapshot,
+          },
+          recordId: job.id,
+          recordType: "WASH_JOB",
+          requestId: c.get("requestId"),
+          severity: "INFO",
+        }),
+      );
+    } else if (paymentStatus === "PAID" && job.status === "COMPLETED") {
+      const stampStatements = await buildWashCardStampStatements(c.env, {
+        auth,
+        jobId: job.id,
+        vehicleId: job.vehicle_id,
+        customerId: job.customer_id,
+        now,
+      });
+      statements.push(...stampStatements);
+    }
 
     // 17. FINAL_JOB_UPDATE guard
     statements.push(
@@ -1724,6 +1863,7 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
       payment: paymentRecord,
       revisedBilling: {
         subtotalMinor: job.subtotal_minor,
+        washCardDiscountMinor: bill.washCardDiscountMinor,
         couponDiscountMinor: bill.couponDiscountMinor,
         referralDiscountMinor: bill.referralDiscountMinor,
         rewardDiscountMinor: bill.rewardDiscountMinor,
@@ -1740,6 +1880,13 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         billingLockedAt: now,
       },
       appliedBenefits: {
+        washCard: redeemedWashCard
+          ? {
+              id: redeemedWashCard.id,
+              rewardServiceName: redeemedWashCard.reward_service_name_snapshot,
+              discountMinor: bill.washCardDiscountMinor,
+            }
+          : null,
         coupon: newCoupon
           ? {
               id: newCoupon.id,
@@ -2001,6 +2148,14 @@ paymentRoutes.post("/", requirePermission("payments.create"), async (c) => {
         ).bind(now, redemption.referring_customer_id, auth.organizationId),
       );
     }
+    const stampStatements = await buildWashCardStampStatements(c.env, {
+      auth,
+      jobId: job.id,
+      vehicleId: job.vehicle_id,
+      customerId: job.customer_id,
+      now,
+    });
+    statements.push(...stampStatements);
   }
   statements.push(
     c.env.DB.prepare(
@@ -2218,6 +2373,14 @@ paymentRoutes.post(
           ),
         );
       }
+    }
+    if (summary.status === "REFUNDED") {
+      const reversalStatements = await buildWashCardReversalStatements(c.env, {
+        auth,
+        jobId: payment.wash_job_id,
+        now,
+      });
+      statements.push(...reversalStatements);
     }
     statements.push(
       c.env.DB.prepare(

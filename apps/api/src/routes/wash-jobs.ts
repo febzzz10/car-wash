@@ -9,6 +9,7 @@ import {
   normalizeCode,
   validateCoupon,
   validateReferral,
+  validateWashCardRedemption,
 } from "@washpro/domain";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -24,6 +25,12 @@ import {
   loadSettings,
   stringSetting,
 } from "../services/settings";
+import {
+  buildWashCardStampStatements,
+  getLiveWashCardForVehicle,
+  loadWashCardConfig,
+  resolveWashCardRewardPriceMinor,
+} from "../services/wash-cards";
 import type { AppBindings } from "../types";
 
 const COORDINATE_ONLY = /^\s*(?:(?:lat(?:itude)?|lng|long(?:itude)?)\s*[:=]\s*)?-?\d{1,2}(?:\.\d+)?\s*[°d]?\s*[NS]?\s*[,;\s]+\s*(?:(?:lat(?:itude)?|lng|long(?:itude)?)\s*[:=]\s*)?-?\d{1,3}(?:\.\d+)?\s*[°d]?\s*[EW]?\s*$/i;
@@ -497,7 +504,7 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
 
   const auth = c.get("auth");
   const job = await c.env.DB.prepare(
-    `SELECT id, organization_id, branch_id, customer_id, subtotal_minor, payment_status, paid_amount_minor, billing_locked_at, rounding_mode, tax_rate_basis_points, version, coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor, total_discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_amount_minor, manual_discount_reason FROM wash_jobs WHERE id = ? AND organization_id = ? AND branch_id = ?`
+    `SELECT id, organization_id, branch_id, customer_id, vehicle_id, subtotal_minor, payment_status, paid_amount_minor, billing_locked_at, rounding_mode, tax_rate_basis_points, version, coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor, total_discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_amount_minor, manual_discount_reason FROM wash_jobs WHERE id = ? AND organization_id = ? AND branch_id = ?`
   ).bind(c.req.param("id"), auth.organizationId, auth.branchId).first<Record<string, unknown>>();
   if (job === null) throw new ApiError(404, "RESOURCE_NOT_FOUND", "Wash job not found.");
 
@@ -656,9 +663,84 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
       throw new ApiError(422, "MANUAL_DISCOUNT_EXCEEDS_TOTAL", "The manual discount exceeds the remaining bill amount.", { "benefits.manualDiscountMinor": "The manual discount exceeds the remaining bill amount." } as Record<string, string>);
   }
 
+  // Wash Card validation
+  let washCardDiscountMinor = 0;
+  let appliedWashCard: {
+    id: string;
+    rewardServiceName: string;
+    discountMinor: number;
+  } | null = null;
+  if (benefits.useWashCard === true) {
+    const wcConfig = await loadWashCardConfig(
+      c.env,
+      auth.organizationId,
+      auth.branchId,
+    );
+    const liveCard = await getLiveWashCardForVehicle(
+      c.env,
+      auth.organizationId,
+      job.vehicle_id as string,
+    );
+    const hasOtherBenefits =
+      couponDiscountMinor > 0 ||
+      referralDiscountMinor > 0 ||
+      rewardDiscountMinor > 0 ||
+      benefits.manualDiscountMinor > 0;
+    const rewardPriceMinor = await resolveWashCardRewardPriceMinor(
+      c.env,
+      auth.organizationId,
+      job.id as string,
+      job.vehicle_id as string,
+      job.subtotal_minor as number,
+      liveCard?.reward_service_id ?? wcConfig.rewardServiceId,
+    );
+    const wcv = validateWashCardRedemption(
+      liveCard !== null
+        ? {
+            status: liveCard.status,
+            stampsEarned: liveCard.stamps_earned,
+            stampsRequired: liveCard.stamps_required,
+            rewardServiceName: liveCard.reward_service_name_snapshot,
+            expiresAt: liveCard.expires_at,
+          }
+        : null,
+      wcConfig,
+      {
+        nowIso: new Date().toISOString(),
+        subtotalMinor: job.subtotal_minor as number,
+        rewardServicePriceMinor: rewardPriceMinor,
+        hasOtherBenefits,
+      },
+    );
+    if (!wcv.valid) {
+      throw new ApiError(
+        422,
+        wcv.reason,
+        wcv.reason === "WASH_CARD_STACKING_NOT_ALLOWED"
+          ? "Wash Card free wash cannot be combined with other discounts."
+          : wcv.reason === "WASH_CARD_EXPIRED"
+            ? "This Wash Card has expired."
+            : wcv.reason === "WASH_CARD_DISABLED"
+              ? "Wash Card is disabled for this business."
+              : "No ready Wash Card reward is available for this vehicle.",
+        { "benefits.useWashCard": "Wash Card cannot be applied." } as Record<
+          string,
+          string
+        >,
+      );
+    }
+    washCardDiscountMinor = wcv.discountMinor;
+    appliedWashCard = {
+      id: liveCard!.id,
+      rewardServiceName: liveCard!.reward_service_name_snapshot,
+      discountMinor: washCardDiscountMinor,
+    };
+  }
+
   // Calculate bill
   const taxRate = booleanSetting(settings, "tax.enabled", true) ? integerSetting(settings, "tax.rate_basis_points", 0) : 0;
   const bill = calculateBill({
+    washCardDiscountMinor,
     couponDiscountMinor, referralDiscountMinor, rewardDiscountMinor,
     manualDiscountMinor: benefits.manualDiscountMinor,
     items: billItems,
@@ -673,11 +755,13 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
     rewardAmountMinor: benefits.rewardAmountMinor ?? null,
     manualDiscountMinor: benefits.manualDiscountMinor,
     manualDiscountReason: benefits.manualDiscountReason ?? null,
+    useWashCard: benefits.useWashCard ?? false,
   };
 
   const revisedRemainingBalanceMinor = Math.max(0, bill.totalAmountMinor - (job.paid_amount_minor as number));
 
   const revised = {
+    washCardDiscountMinor: bill.washCardDiscountMinor,
     couponDiscountMinor: bill.couponDiscountMinor,
     referralDiscountMinor: bill.referralDiscountMinor,
     rewardDiscountMinor: bill.rewardDiscountMinor,
@@ -691,6 +775,13 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
   };
 
   const applied = {
+    washCard: appliedWashCard
+      ? {
+          id: appliedWashCard.id,
+          rewardServiceName: appliedWashCard.rewardServiceName,
+          discountMinor: bill.washCardDiscountMinor,
+        }
+      : null,
     coupon: newCoupon ? { id: newCoupon.id, code: newCoupon.code, discountMinor: bill.couponDiscountMinor } : null,
     referral: newReferral ? { code: newReferral.code, discountMinor: bill.referralDiscountMinor } : null,
     reward: newReward ? { id: newReward.id, amountMinor: bill.rewardDiscountMinor } : null,
@@ -704,6 +795,7 @@ washJobRoutes.post("/:id/verify-benefits", requirePermission("payments.create"),
     rewardAmountMinor: newReward?.amountMinor ?? benefits.rewardAmountMinor ?? null,
     manualDiscountMinor: benefits.manualDiscountMinor,
     manualDiscountReason: benefits.manualDiscountReason ?? null,
+    useWashCard: benefits.useWashCard ?? false,
   };
 
   return c.json({ data: { original, requested, revised, applied, normalizedBenefits }, success: true });
@@ -938,13 +1030,15 @@ washJobRoutes.post(
       );
     const auth = c.get("auth");
     const job = await c.env.DB.prepare(
-      "SELECT id, organization_id, status, version, payment_status, total_amount_minor FROM wash_jobs WHERE id = ? AND organization_id = ?",
+      "SELECT id, organization_id, status, version, payment_status, total_amount_minor, vehicle_id, customer_id FROM wash_jobs WHERE id = ? AND organization_id = ?",
     )
       .bind(c.req.param("id"), auth.organizationId)
       .first<
         JobRow & {
           readonly payment_status: string;
           readonly total_amount_minor: number;
+          readonly vehicle_id: string;
+          readonly customer_id: string;
         }
       >();
     if (job === null)
@@ -1147,6 +1241,15 @@ washJobRoutes.post(
           ),
         );
       }
+      const stampStatements = await buildWashCardStampStatements(c.env, {
+        auth,
+        jobId: job.id,
+        vehicleId: job.vehicle_id,
+        customerId: job.customer_id,
+        now,
+        guardJobVersion: job.version + 1,
+      });
+      statements.push(...stampStatements);
     }
     await c.env.DB.batch(statements);
     if (

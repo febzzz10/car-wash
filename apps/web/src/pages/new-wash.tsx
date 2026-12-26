@@ -26,6 +26,10 @@ import {
 import VehicleMakeAutocomplete from "../components/vehicle-make-autocomplete";
 import VehicleModelAutocomplete from "../components/vehicle-model-autocomplete";
 import VehicleTypeSelect from "../components/vehicle-type-select";
+import {
+  WashCardMiniBanner,
+  type WashCardProgressDto,
+} from "../components/wash-card-widget";
 import { useToast } from "../components/toast";
 import { useApiData } from "../hooks/use-api-data";
 import { useMaskedPhone } from "../hooks/use-masked-phone";
@@ -135,6 +139,9 @@ export default function NewWashPage() {
   );
   const vehicles = useApiData<VehicleListPayload>("/vehicles?limit=50");
   const services = useApiData<ServicePayload>("/services");
+  const vehicleWashCard = useApiData<{
+    readonly progress: WashCardProgressDto | null;
+  }>(`/wash-cards/vehicle/${vehicleId}`, vehicleId !== "");
   const navigate = useNavigate();
   const toast = useToast();
 
@@ -438,6 +445,12 @@ export default function NewWashPage() {
                   ))}
                 </div>
               )}
+              {vehicleId !== "" &&
+              vehicleWashCard.data?.progress != null ? (
+                <div style={{ marginTop: "0.75rem" }}>
+                  <WashCardMiniBanner progress={vehicleWashCard.data.progress} />
+                </div>
+              ) : null}
             </SelectionStep>
           ) : null}
           {step === 2 ? (

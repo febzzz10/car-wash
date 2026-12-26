@@ -10,6 +10,7 @@ export interface WhatsAppMessageInput {
   readonly serviceName: string;
   readonly totalMinor: number;
   readonly vehicleRegistration: string;
+  readonly washCardBlock?: string | null;
 }
 
 export function buildWhatsAppMessage(input: WhatsAppMessageInput): string {
@@ -27,6 +28,13 @@ export function buildWhatsAppMessage(input: WhatsAppMessageInput): string {
   ];
   if (input.referralCode !== null && input.referralCode.trim() !== "") {
     lines.push(`Referral code: ${input.referralCode.trim()}`);
+  }
+  if (
+    input.washCardBlock !== undefined &&
+    input.washCardBlock !== null &&
+    input.washCardBlock.trim() !== ""
+  ) {
+    lines.push("", input.washCardBlock.trim());
   }
   lines.push("", "Thanks for visiting WashPro. See you again! 😊");
   return lines.join("\n");

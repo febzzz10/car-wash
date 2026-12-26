@@ -19,6 +19,7 @@ describe("billing engine", () => {
       }),
     ).toEqual({
       subtotalMinor: 105_000,
+      washCardDiscountMinor: 0,
       couponDiscountMinor: 10_000,
       referralDiscountMinor: 5_000,
       rewardDiscountMinor: 2_500,

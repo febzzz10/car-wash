@@ -7,6 +7,7 @@ export interface BillItemInput {
 
 export interface BillInput {
   readonly items: readonly BillItemInput[];
+  readonly washCardDiscountMinor?: number;
   readonly couponDiscountMinor?: number;
   readonly referralDiscountMinor?: number;
   readonly rewardDiscountMinor?: number;
@@ -17,6 +18,7 @@ export interface BillInput {
 
 export interface BillResult {
   readonly subtotalMinor: number;
+  readonly washCardDiscountMinor: number;
   readonly couponDiscountMinor: number;
   readonly referralDiscountMinor: number;
   readonly rewardDiscountMinor: number;
@@ -63,6 +65,11 @@ export function calculateBill(input: BillInput): BillResult {
   }, 0);
 
   let remaining = subtotalMinor;
+  const washCardDiscountMinor = cappedDiscount(
+    input.washCardDiscountMinor,
+    remaining,
+  );
+  remaining -= washCardDiscountMinor;
   const couponDiscountMinor = cappedDiscount(
     input.couponDiscountMinor,
     remaining,
@@ -98,6 +105,7 @@ export function calculateBill(input: BillInput): BillResult {
 
   return {
     subtotalMinor,
+    washCardDiscountMinor,
     couponDiscountMinor,
     referralDiscountMinor,
     rewardDiscountMinor,

@@ -71,6 +71,11 @@ export async function runScheduledMaintenance(
   )
     .bind(timestamp, timestamp)
     .run();
+  await env.DB.prepare(
+    "UPDATE wash_cards SET status = 'EXPIRED', updated_at = ?, version = version + 1 WHERE status IN ('ACTIVE', 'REWARD_READY') AND expires_at < ?",
+  )
+    .bind(timestamp, timestamp)
+    .run();
   const expiring = await env.DB.prepare(
     "SELECT id, organization_id, customer_id, remaining_amount_minor, version FROM referral_rewards WHERE status = 'AVAILABLE' AND expires_at IS NOT NULL AND expires_at < ? LIMIT 500",
   )

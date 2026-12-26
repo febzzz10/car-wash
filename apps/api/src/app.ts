@@ -25,6 +25,7 @@ import { userRoutes } from "./routes/users";
 import { vehicleMakeRoutes } from "./routes/vehicle-makes";
 import { vehicleModelRoutes } from "./routes/vehicle-models";
 import { vehicleRoutes } from "./routes/vehicles";
+import { washCardRoutes } from "./routes/wash-cards";
 import { washJobRoutes } from "./routes/wash-jobs";
 import type { AppBindings } from "./types";
 
@@ -108,6 +109,7 @@ protectedApi.route("/users", userRoutes);
 protectedApi.route("/vehicle-makes", vehicleMakeRoutes);
 protectedApi.route("/vehicle-models", vehicleModelRoutes);
 protectedApi.route("/vehicles", vehicleRoutes);
+protectedApi.route("/wash-cards", washCardRoutes);
 protectedApi.route("/wash-jobs", washJobRoutes);
 protectedApi.route("/wash-jobs", invoiceJobRoutes);
 

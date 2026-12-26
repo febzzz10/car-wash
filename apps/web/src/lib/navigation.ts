@@ -57,6 +57,12 @@ const staffSections: readonly NavigationSection[] = [
         to: "/vehicles",
       },
       {
+        icon: "gift",
+        label: "Wash cards",
+        permission: "customers.read",
+        to: "/wash-cards",
+      },
+      {
         icon: "receipt",
         label: "Invoices",
         permission: "invoices.generate",

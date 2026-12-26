@@ -46,6 +46,7 @@ const Customers = lazy(() => import("./pages/customers"));
 const CustomerDetail = lazy(() => import("./pages/customer-detail"));
 const Vehicles = lazy(() => import("./pages/vehicles"));
 const VehicleDetail = lazy(() => import("./pages/vehicle-detail"));
+const WashCards = lazy(() => import("./pages/wash-cards"));
 const Payments = lazy(() => import("./pages/payments"));
 const Invoices = lazy(() => import("./pages/invoices"));
 const InvoiceDetail = lazy(() => import("./pages/invoice-detail"));
@@ -179,6 +180,14 @@ const router = createBrowserRouter([
             element: (
               <Suspended>
                 <VehicleDetail />
+              </Suspended>
+            ),
+          },
+          {
+            path: "wash-cards",
+            element: (
+              <Suspended>
+                <WashCards />
               </Suspended>
             ),
           },

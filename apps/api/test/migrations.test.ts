@@ -41,6 +41,8 @@ const expectedTables = [
   "vehicle_photos",
   "vehicle_types",
   "vehicles",
+  "wash_card_stamps",
+  "wash_cards",
   "wash_job_items",
   "wash_jobs",
 ];

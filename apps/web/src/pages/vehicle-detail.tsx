@@ -19,6 +19,10 @@ import { dateTime, money } from "../lib/format";
 import VehicleMakeAutocomplete from "../components/vehicle-make-autocomplete";
 import VehicleModelAutocomplete from "../components/vehicle-model-autocomplete";
 import VehicleTypeSelect from "../components/vehicle-type-select";
+import {
+  WashCardWidget,
+  type WashCardDto,
+} from "../components/wash-card-widget";
 import type { VehicleRecord, WashJobRecord } from "../types";
 
 interface VehicleHistory {
@@ -47,6 +51,11 @@ export default function VehicleDetailPage() {
     }
   >(`/vehicles/${id}`);
   const history = useApiData<VehicleHistory>(`/vehicles/${id}/history`);
+  const washCard = useApiData<{
+    readonly card: WashCardDto | null;
+    readonly progress: WashCardDto["progress"] | null;
+    readonly vehicleRegistration: string;
+  }>(`/wash-cards/vehicle/${id}`, id !== "");
   if (vehicle.loading) return <SkeletonRows />;
   if (vehicle.error !== null || vehicle.data === null)
     return (
@@ -112,6 +121,15 @@ export default function VehicleDetailPage() {
               <dd>{dateTime(item.last_wash_at)}</dd>
             </div>
           </dl>
+          {washCard.data?.card != null && washCard.data.progress !== null ? (
+            <div style={{ marginTop: "1rem" }}>
+              <WashCardWidget
+                cardId={washCard.data.card.id}
+                progress={washCard.data.progress}
+                vehicleRegistration={washCard.data.vehicleRegistration}
+              />
+            </div>
+          ) : null}
         </Card>
         <Card>
           <div className="card-heading">

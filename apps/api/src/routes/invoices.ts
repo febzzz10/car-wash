@@ -1,3 +1,4 @@
+import { formatWashCardWhatsAppBlock } from "@washpro/domain";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -17,6 +18,10 @@ import {
 } from "../services/pagination";
 import { maskInvoiceSnapshotRow } from "../services/phone-masking";
 import { sendInvoiceEmailForInvoice } from "../services/invoice-email";
+import {
+  getLiveWashCardForVehicle,
+  toWashCardProgress,
+} from "../services/wash-cards";
 import { buildWhatsAppMessage, buildWhatsAppUrl } from "../services/whatsapp";
 import {
   buildInvoicePdf,
@@ -1049,14 +1054,16 @@ invoiceRoutes.get(
   async (c) => {
     const auth = c.get("auth");
     const invoice = await c.env.DB.prepare(
-      `SELECT customer_name_snapshot, customer_phone_snapshot,
-        payment_status_snapshot, referral_code_snapshot,
-        vehicle_registration_snapshot, total_minor, currency_code,
-        invoice_snapshot_json
-      FROM invoices WHERE id = ? AND organization_id = ? AND branch_id = ?`,
+      `SELECT i.customer_name_snapshot, i.customer_phone_snapshot,
+        i.payment_status_snapshot, i.referral_code_snapshot,
+        i.vehicle_registration_snapshot, i.total_minor, i.currency_code,
+        i.invoice_snapshot_json, w.vehicle_id
+      FROM invoices i
+      LEFT JOIN wash_jobs w ON w.id = i.wash_job_id AND w.organization_id = i.organization_id
+      WHERE i.id = ? AND i.organization_id = ? AND i.branch_id = ?`,
     )
       .bind(c.req.param("id"), auth.organizationId, auth.branchId)
-      .first<WhatsAppInvoiceRow>();
+      .first<WhatsAppInvoiceRow & { readonly vehicle_id: string | null }>();
     if (invoice === null)
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice not found.");
     let snapshot: { readonly items?: readonly { readonly name?: string }[] };
@@ -1064,6 +1071,20 @@ invoiceRoutes.get(
       snapshot = JSON.parse(invoice.invoice_snapshot_json) as typeof snapshot;
     } catch {
       snapshot = {};
+    }
+    let washCardBlock: string | null = null;
+    if (invoice.vehicle_id !== null) {
+      const liveCard = await getLiveWashCardForVehicle(
+        c.env,
+        auth.organizationId,
+        invoice.vehicle_id,
+      );
+      if (liveCard !== null) {
+        const progress = toWashCardProgress(liveCard);
+        if (!progress.isExpired) {
+          washCardBlock = formatWashCardWhatsAppBlock(progress);
+        }
+      }
     }
     const message = buildWhatsAppMessage({
       currencyCode: invoice.currency_code,
@@ -1073,6 +1094,7 @@ invoiceRoutes.get(
       serviceName: snapshot.items?.[0]?.name ?? "",
       totalMinor: invoice.total_minor,
       vehicleRegistration: invoice.vehicle_registration_snapshot,
+      washCardBlock,
     });
     const whatsappUrl = buildWhatsAppUrl(
       invoice.customer_phone_snapshot,

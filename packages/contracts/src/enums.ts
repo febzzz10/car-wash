@@ -101,6 +101,14 @@ export const PERMISSIONS = [
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
+export const WASH_CARD_STATUSES = [
+  "ACTIVE",
+  "REWARD_READY",
+  "REDEEMED",
+  "EXPIRED",
+] as const;
+export type WashCardStatus = (typeof WASH_CARD_STATUSES)[number];
+
 export const VEHICLE_TYPES = [
   "TWO_WHEELER",
   "THREE_WHEELER",
@@ -174,6 +182,10 @@ export const ERROR_CODES = [
   "EMPLOYEE_CODE_NOT_FOUND",
   "EMPLOYEE_CODE_REQUIRED",
   "EMPLOYEE_INACTIVE",
+  "WASH_CARD_DISABLED",
+  "WASH_CARD_NOT_ELIGIBLE",
+  "WASH_CARD_EXPIRED",
+  "WASH_CARD_STACKING_NOT_ALLOWED",
   "INTERNAL_ERROR",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

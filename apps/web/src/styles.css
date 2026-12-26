@@ -3268,3 +3268,213 @@ legend {
     box-shadow: none;
   }
 }
+
+
+/* WashPro Wash Card digital loyalty widget & follow-ups */
+.wash-card-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.wash-card {
+  background: linear-gradient(135deg, #134e3a 0%, #0d3b2c 100%);
+  color: #f4fbf8;
+  border-radius: 14px;
+  padding: 1rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  box-shadow: 0 6px 18px rgba(13, 59, 44, 0.18);
+}
+
+.wash-card--ready {
+  background: linear-gradient(135deg, #156648 0%, #0f4c36 100%);
+  box-shadow: 0 6px 20px rgba(21, 102, 72, 0.28);
+}
+
+.wash-card--expired {
+  background: linear-gradient(135deg, #4b5563 0%, #374151 100%);
+  opacity: 0.9;
+}
+
+.wash-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.wash-card__title {
+  display: block;
+  font-family: var(--font-heading);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.wash-card__expiry {
+  display: block;
+  font-size: 0.78rem;
+  color: rgba(244, 251, 248, 0.78);
+  margin-top: 0.1rem;
+}
+
+.wash-card__reg {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.wash-card__stamps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.wash-card__slot {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #0d3b2c;
+}
+
+.wash-card__slot--filled {
+  background: #ffffff;
+  border-style: solid;
+  border-color: #ffffff;
+  color: #134e3a;
+}
+
+.wash-card__slot--gift {
+  border-color: rgba(250, 204, 21, 0.75);
+  color: #fde047;
+}
+
+.wash-card__slot--gift-ready {
+  background: #facc15;
+  border-style: solid;
+  border-color: #facc15;
+  color: #1c1917;
+}
+
+.wash-card__headline {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: #f4fbf8;
+}
+
+.wash-card__actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.wash-card__send-btn {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.wash-card__send-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.wash-card-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.88rem;
+}
+
+.wash-card-banner--ready {
+  background: #fefce8;
+  border-color: #fde047;
+  color: #854d0e;
+}
+
+.wash-card-banner__bar {
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.wash-card-followups {
+  display: flex;
+  flex-direction: column;
+  divide-y: 1px solid var(--border);
+  margin-top: 0.75rem;
+}
+
+.wash-card-followup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.wash-card-followup-row:last-child {
+  border-bottom: none;
+}
+
+.wash-card-followup-row__top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.wash-card-followup-row__name {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.wash-card-followup-row__name:hover {
+  text-decoration: underline;
+}
+
+.wash-card-followup-row__reg {
+  font-size: 0.78rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 5px;
+  background: var(--surface-alt, #f3f4f6);
+}
+
+.wash-card-followup-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-top: 0.25rem;
+}
+
+.wash-card-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 0.75rem;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  color: #065f46;
+  cursor: pointer;
+}

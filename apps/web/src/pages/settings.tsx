@@ -73,7 +73,13 @@ const groups = {
     "referral.reward_maximum_minor",
     "referral.reward_expiry_days",
     "referral.new_customers_only",
-
+  ],
+  wash_card: [
+    "wash_card.enabled",
+    "wash_card.stamps_required",
+    "wash_card.validity_days",
+    "wash_card.reward_service_id",
+    "wash_card.allow_stacking",
   ],
   security: [
     "security.session_timeout_minutes",
@@ -93,6 +99,8 @@ const numericKeys = new Set([
   "referral.maximum_discount_minor",
   "referral.reward_maximum_minor",
   "referral.reward_expiry_days",
+  "wash_card.stamps_required",
+  "wash_card.validity_days",
   "security.session_timeout_minutes",
   "privacy.photo_retention_days",
   "privacy.location_retention_days",
@@ -106,11 +114,16 @@ const booleanKeys = new Set([
   "referral.new_customers_only",
   "payment.allow_refunds",
   "payment.manual_discount_enabled",
+  "wash_card.enabled",
+  "wash_card.allow_stacking",
 ]);
 export default function SettingsPage() {
   const state = useApiData<SettingsPayload>("/settings");
   const { refresh } = useAuth();
   const [group, setGroup] = useState<Group>("business");
+  const servicesState = useApiData<
+    readonly { readonly id: string; readonly name: string; readonly is_active: number }[]
+  >("/services", group === "wash_card");
   const toast = useToast();
   const [currencyError, setCurrencyError] = useState<string | null>(null);
   const [currencyInput, setCurrencyInput] = useState<string>("");
@@ -245,6 +258,23 @@ export default function SettingsPage() {
                         )}
                       </span>
                     </label>
+                  ) : key === "wash_card.reward_service_id" ? (
+                    <label key={key}>
+                      <span>Free reward service</span>
+                      <select
+                        defaultValue={values.get(key) ?? ""}
+                        name={key}
+                      >
+                        <option value="">Primary wash service on bill</option>
+                        {(servicesState.data ?? [])
+                          .filter((s) => s.is_active === 1)
+                          .map((svc) => (
+                            <option key={svc.id} value={svc.id}>
+                              {svc.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
                   ) : key === "payment.default_method" ? (
                     <label key={key}>
                       <span>Default payment method</span>
@@ -299,7 +329,28 @@ export default function SettingsPage() {
                     <label key={key}>
                       <span>{titleCase(key.split(".").at(-1) ?? key)}</span>
                       <input
-                        defaultValue={values.get(key) ?? ""}
+                        defaultValue={
+                          values.get(key) ??
+                          (key === "wash_card.stamps_required"
+                            ? "5"
+                            : key === "wash_card.validity_days"
+                              ? "90"
+                              : "")
+                        }
+                        min={
+                          key === "wash_card.stamps_required"
+                            ? 2
+                            : key === "wash_card.validity_days"
+                              ? 7
+                              : undefined
+                        }
+                        max={
+                          key === "wash_card.stamps_required"
+                            ? 20
+                            : key === "wash_card.validity_days"
+                              ? 365
+                              : undefined
+                        }
                         name={key}
                         step="1"
                         type={

@@ -51,7 +51,13 @@ const settingGroups = {
     "referral.new_customers_only",
     "referral.eligible_service_ids",
     "referral.eligible_vehicle_type_ids",
-
+  ]),
+  wash_card: new Set([
+    "wash_card.enabled",
+    "wash_card.stamps_required",
+    "wash_card.validity_days",
+    "wash_card.reward_service_id",
+    "wash_card.allow_stacking",
   ]),
   security: new Set([
     "security.session_timeout_minutes",
@@ -178,6 +184,65 @@ for (const group of Object.keys(
             "payment.manual_discount_enabled must be a boolean.",
             { "payment.manual_discount_enabled": "Must be true or false." },
           );
+      }
+
+      const rawWashCardEnabled = parsed.data.settings["wash_card.enabled"];
+      if (
+        rawWashCardEnabled !== undefined &&
+        typeof rawWashCardEnabled !== "boolean"
+      ) {
+        throw new ApiError(
+          422,
+          "VALIDATION_ERROR",
+          "wash_card.enabled must be a boolean.",
+          { "wash_card.enabled": "Must be true or false." },
+        );
+      }
+      const rawWashCardStacking =
+        parsed.data.settings["wash_card.allow_stacking"];
+      if (
+        rawWashCardStacking !== undefined &&
+        typeof rawWashCardStacking !== "boolean"
+      ) {
+        throw new ApiError(
+          422,
+          "VALIDATION_ERROR",
+          "wash_card.allow_stacking must be a boolean.",
+          { "wash_card.allow_stacking": "Must be true or false." },
+        );
+      }
+      const rawStampsRequired =
+        parsed.data.settings["wash_card.stamps_required"];
+      if (rawStampsRequired !== undefined) {
+        const n = Number(rawStampsRequired);
+        if (!Number.isInteger(n) || n < 2 || n > 20) {
+          throw new ApiError(
+            422,
+            "VALIDATION_ERROR",
+            "Washes required must be an integer between 2 and 20.",
+            {
+              "wash_card.stamps_required":
+                "Must be an integer between 2 and 20.",
+            },
+          );
+        }
+        parsed.data.settings["wash_card.stamps_required"] = n;
+      }
+      const rawValidityDays = parsed.data.settings["wash_card.validity_days"];
+      if (rawValidityDays !== undefined) {
+        const n = Number(rawValidityDays);
+        if (!Number.isInteger(n) || n < 7 || n > 365) {
+          throw new ApiError(
+            422,
+            "VALIDATION_ERROR",
+            "Card validity days must be an integer between 7 and 365.",
+            {
+              "wash_card.validity_days":
+                "Must be an integer between 7 and 365.",
+            },
+          );
+        }
+        parsed.data.settings["wash_card.validity_days"] = n;
       }
 
       const previousRows = await c.env.DB.prepare(

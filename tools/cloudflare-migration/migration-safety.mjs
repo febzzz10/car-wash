@@ -515,6 +515,32 @@ export const MIGRATION_CHECKS = {
       "payments has collector snapshot columns.",
     ),
   ],
+  "0021_wash_cards.sql": [
+    countCheck(
+      "wash-cards-tables",
+      count(
+        "SELECT COUNT(*) AS value FROM sqlite_master WHERE type = 'table' AND name IN ('wash_cards', 'wash_card_stamps');",
+      ),
+      2,
+      "wash_cards and wash_card_stamps tables exist.",
+    ),
+    countCheck(
+      "wash-cards-indexes",
+      count(
+        "SELECT COUNT(*) AS value FROM sqlite_master WHERE type = 'index' AND name IN ('ux_wash_cards_active_vehicle', 'ux_wash_card_stamp_job', 'ux_wash_card_redeem_job');",
+      ),
+      3,
+      "Wash card partial unique indexes exist.",
+    ),
+    countCheck(
+      "wash-job-wash-card-discount-column",
+      count(
+        "SELECT COUNT(*) AS value FROM pragma_table_info('wash_jobs') WHERE name = 'wash_card_discount_minor';",
+      ),
+      1,
+      "wash_jobs has wash_card_discount_minor.",
+    ),
+  ],
 };
 
 const checkRegistry = MIGRATION_CHECKS;

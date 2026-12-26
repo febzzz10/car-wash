@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { type WashCardProgressDto } from "../components/wash-card-widget";
 import { useAuth } from "../auth";
 import PaymentMethodSelect from "../components/payment-method-select";
 import {
@@ -57,6 +58,7 @@ interface PhotoEvidence {
 }
 interface JobDetail extends WashJobRecord {
   readonly customer_id: string;
+  readonly vehicle_id?: string;
   readonly assigned_user_id: string;
   readonly assigned_user_full_name?: string | null;
   readonly items: readonly JobItem[];
@@ -718,6 +720,9 @@ export function PaymentDialog({
   const [rewardAmount, setRewardAmount] = useState("");
   const [manualDiscount, setManualDiscount] = useState("0");
   const [manualDiscountReason, setManualDiscountReason] = useState("");
+  const [useWashCard, setUseWashCard] = useState(false);
+  const [washCardProgress, setWashCardProgress] =
+    useState<WashCardProgressDto | null>(null);
 
   const initializedFor = useRef<string | null>(null);
   const wasOpen = useRef(false);
@@ -792,7 +797,8 @@ export function PaymentDialog({
     if (!open) {
       initializedFor.current = null;
       setCouponCode(""); setReferralCode(""); setRewardId(""); setRewardAmount("");
-      setManualDiscount("0"); setManualDiscountReason("");
+      setManualDiscount("0"); setManualDiscountReason(""); setUseWashCard(false);
+      setWashCardProgress(null);
       setMethod(isCanonicalPaymentMethod(paymentDefaultMethod) ? paymentDefaultMethod : "CASH");
       setPreview(null); setPreviewDirty(false); setPreviewError(null);
       setVerifiedBalanceMinor(null); setFieldErrors({}); setError(null); setAmountEdited(false);
@@ -821,8 +827,20 @@ export function PaymentDialog({
       { signal: controller.signal } as RequestInit,
     ).then(r => { if (!controller.signal.aborted) setRewards(r); }).catch(() => {})
      .finally(() => { if (!controller.signal.aborted) setRewardsLoading(false); });
+    if (record.vehicle_id) {
+      api<{ readonly progress: WashCardProgressDto | null }>(
+        `/wash-cards/vehicle/${encodeURIComponent(record.vehicle_id)}`,
+        { signal: controller.signal } as RequestInit,
+      )
+        .then((r) => {
+          if (!controller.signal.aborted) {
+            setWashCardProgress(r.progress);
+          }
+        })
+        .catch(() => {});
+    }
     return () => controller.abort();
-  }, [open, benefitsLocked, record.customer_id, record.id]);
+  }, [open, benefitsLocked, record.customer_id, record.vehicle_id, record.id]);
 
   function clearField(key: string) {
     setFieldErrors(prev => { const n = { ...prev }; delete n[key]; return n; });
@@ -838,6 +856,7 @@ export function PaymentDialog({
         referralCode: referralCode.trim() || undefined,
         rewardId: rewardId || undefined,
         rewardAmountMinor: rewardId ? Math.round(parseFloat(rewardAmount || "0") * 100) : undefined,
+        useWashCard: useWashCard || undefined,
       };
       if (manualDiscountEnabled) {
         benefitsPayload.manualDiscountMinor = Math.round(parseFloat(manualDiscount || "0") * 100);
@@ -887,17 +906,18 @@ export function PaymentDialog({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (resolvedEmployee === null) {
+    if (showPayFields && resolvedEmployee === null) {
       setError("Please enter a valid employee code.");
       setBusy(false); return;
     }
     const form = new FormData(event.currentTarget);
     const amountText = (form.get("amount") as string || "0").trim();
-    const amountMinor = Math.round(parseFloat(amountText || "0") * 100);
-    const tipMinor = Math.round(parseFloat(tip || "0") * 100);
+    const amountMinor = showPayFields ? Math.round(parseFloat(amountText || "0") * 100) : 0;
+    const tipMinor = showPayFields ? Math.round(parseFloat(tip || "0") * 100) : 0;
     setBusy(true); setError(null);
 
     const benefitsChanged = !benefitsLocked && (
+      useWashCard ||
       couponCode.trim().toUpperCase() !== (record.appliedBenefits?.coupon?.code ?? "").toUpperCase() ||
       referralCode.trim().toUpperCase() !== (record.appliedBenefits?.referral?.code ?? "").toUpperCase() ||
       rewardId !== (record.appliedBenefits?.reward?.id ?? "") ||
@@ -918,7 +938,9 @@ export function PaymentDialog({
     }
 
     const payload: Record<string, unknown> = {
-      washJobId: record.id, amountMinor, tipMinor, employeeCode: employeeCode.trim(), method: isCanonicalPaymentMethod(method) ? method : "CASH",
+      washJobId: record.id, amountMinor, tipMinor,
+      ...(showPayFields ? { employeeCode: employeeCode.trim() } : {}),
+      method: isCanonicalPaymentMethod(method) ? method : "CASH",
       transactionReference: (form.get("reference") as string) || undefined,
       notes: (form.get("notes") as string) || undefined,
       idempotencyKey: "",
@@ -931,6 +953,7 @@ export function PaymentDialog({
         referralCode: referralCode.trim() || undefined,
         rewardId: rewardId || undefined,
         rewardAmountMinor: rewardId ? Math.round(parseFloat(rewardAmount || "0") * 100) : undefined,
+        useWashCard: useWashCard || undefined,
       };
       if (manualDiscountEnabled) {
         benefitsPayload.manualDiscountMinor = Math.round(parseFloat(manualDiscount || "0") * 100);
@@ -976,6 +999,29 @@ export function PaymentDialog({
         ) : (
           <div>
             <p className="eyebrow">Benefits and rewards</p>
+            {washCardProgress?.isReady ? (
+              <label className="wash-card-toggle">
+                <input
+                  checked={useWashCard}
+                  onChange={(e) => {
+                    setUseWashCard(e.target.checked);
+                    clearField("benefits.useWashCard");
+                    setPreviewDirty(true);
+                    setVerifiedBalanceMinor(null);
+                    setAmountEdited(false);
+                  }}
+                  type="checkbox"
+                />
+                <span>
+                  <strong>
+                    Apply Free Wash Card ({washCardProgress.rewardServiceName})
+                  </strong>
+                  <small style={{ display: "block" }}>
+                    {washCardProgress.emojiBar} · {washCardProgress.headline}
+                  </small>
+                </span>
+              </label>
+            ) : null}
               <div className="form-grid">
               <label><span>Coupon code</span><input autoCapitalize="characters" className="font-mono" onChange={e => { setCouponCode(e.target.value.toUpperCase()); clearField("benefits.couponCode"); setPreviewDirty(true); setVerifiedBalanceMinor(null); setAmountEdited(false); }} placeholder="Optional" value={couponCode} />{fieldErrors["benefits.couponCode"] ? <span className="field-error">{fieldErrors["benefits.couponCode"]}</span> : null}</label>
               <label><span>Referral code</span><input autoCapitalize="characters" className="font-mono" onChange={e => { setReferralCode(e.target.value.toUpperCase()); clearField("benefits.referralCode"); setPreviewDirty(true); setVerifiedBalanceMinor(null); setAmountEdited(false); }} placeholder="Optional" value={referralCode} />{fieldErrors["benefits.referralCode"] ? <span className="field-error">{fieldErrors["benefits.referralCode"]}</span> : null}</label>
@@ -1005,6 +1051,7 @@ export function PaymentDialog({
             {preview ? (
               <div className="bill-preview" style={{ marginTop: "0.75rem" }}>
                 <p className="eyebrow">Revised billing preview</p>
+                {preview.revised?.washCardDiscountMinor > 0 ? <span>Wash Card free wash <strong>−{money(preview.revised.washCardDiscountMinor)}</strong></span> : null}
                 {preview.revised?.couponDiscountMinor > 0 ? <span>Coupon discount <strong>−{money(preview.revised.couponDiscountMinor)}</strong></span> : null}
                 {preview.revised?.referralDiscountMinor > 0 ? <span>Referral discount <strong>−{money(preview.revised.referralDiscountMinor)}</strong></span> : null}
                 {preview.revised?.rewardDiscountMinor > 0 ? <span>Reward <strong>−{money(preview.revised.rewardDiscountMinor)}</strong></span> : null}

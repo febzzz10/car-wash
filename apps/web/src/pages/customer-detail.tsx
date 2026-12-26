@@ -13,6 +13,10 @@ import {
   StatusBadge,
 } from "../components/ui";
 import { useToast } from "../components/toast";
+import {
+  WashCardWidget,
+  type WashCardDto,
+} from "../components/wash-card-widget";
 import { useApiData, type ApiDataState } from "../hooks/use-api-data";
 import { useMaskedPhone } from "../hooks/use-masked-phone";
 import { api, jsonBody } from "../lib/api";
@@ -93,6 +97,9 @@ export default function CustomerDetailPage() {
   const maskPhone = useMaskedPhone();
   const profile = useApiData<CustomerDetail>(`/customers/${id}`);
   const history = useApiData<HistoryPayload>(`/customers/${id}/history`);
+  const washCards = useApiData<{
+    readonly cards: readonly WashCardDto[];
+  }>(`/wash-cards/customer/${id}`, id !== "");
   const [edit, setEdit] = useState(false);
   const [addVehicle, setAddVehicle] = useState(false);
   const [deactivateOpen, setDeactivateOpen] = useState(false);
@@ -224,6 +231,18 @@ export default function CustomerDetailPage() {
               <dd>{customer.notes ?? "—"}</dd>
             </div>
           </dl>
+          {(washCards.data?.cards.length ?? 0) > 0 ? (
+            <div className="wash-card-stack">
+              {washCards.data?.cards.map((card) => (
+                <WashCardWidget
+                  cardId={card.id}
+                  key={card.id}
+                  progress={card.progress}
+                  vehicleRegistration={card.registration_number ?? ""}
+                />
+              ))}
+            </div>
+          ) : null}
         </Card>
         <div className="profile-content">
           <Card>

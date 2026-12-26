@@ -7,3 +7,4 @@ export * from "./permissions";
 export * from "./referrals";
 export * from "./reports";
 export * from "./timers";
+export * from "./wash-cards";

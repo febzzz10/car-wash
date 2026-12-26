@@ -158,11 +158,26 @@ test("backup, data-only restore, bookkeeping restore and analysis work end to en
   assert.ok(databaseFile, "copied local D1 database not found");
 
   const source = new DatabaseSync(join(d1Directory, databaseFile));
+  const allMigrations = migrationFiles();
   let sourceSnapshot;
   try {
+    const existingNames = new Set(
+      source
+        .prepare("SELECT name FROM d1_migrations")
+        .all()
+        .map((row) => row.name),
+    );
+    for (const file of allMigrations) {
+      if (!existingNames.has(file.name)) {
+        source.exec(file.content);
+        source
+          .prepare("INSERT INTO d1_migrations (name) VALUES (?)")
+          .run(file.name);
+      }
+    }
     assert.equal(
       scalar(source, "SELECT COUNT(*) AS n FROM d1_migrations"),
-      20,
+      allMigrations.length,
       "fixture source must already record all migrations",
     );
     seedLegacyFixture(source);
@@ -196,7 +211,7 @@ test("backup, data-only restore, bookkeeping restore and analysis work end to en
   );
   const manifestPath = join(backupDirectory, "migration-manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  assert.equal(manifest.appliedMigrations.length, 20);
+  assert.equal(manifest.appliedMigrations.length, allMigrations.length);
   assert.equal(
     readFileSync(
       join(backupDirectory, "washpro-migration-bookkeeping.sql"),
@@ -204,7 +219,7 @@ test("backup, data-only restore, bookkeeping restore and analysis work end to en
     )
       .split("\n")
       .filter((line) => line.startsWith("INSERT INTO d1_migrations")).length,
-    20,
+    allMigrations.length,
   );
   const report = JSON.parse(
     readFileSync(join(backupDirectory, "backup-report.json"), "utf8"),
@@ -259,7 +274,7 @@ test("backup, data-only restore, bookkeeping restore and analysis work end to en
   const summary = parseOutputJson(safe.stdout);
   assert.equal(summary.status, "safe");
   assert.deepEqual(summary.pending, []);
-  assert.equal(summary.recordedCount, 20);
+  assert.equal(summary.recordedCount, allMigrations.length);
 });
 
 test("analyze exits nonzero when recorded bookkeeping hides a failed invariant", () => {

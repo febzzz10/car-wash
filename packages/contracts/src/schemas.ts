@@ -101,6 +101,7 @@ export const benefitSelectionShape = {
   rewardAmountMinor: positiveMoneyMinorSchema.optional(),
   manualDiscountMinor: moneyMinorSchema.default(0),
   manualDiscountReason: z.string().trim().min(5).max(500).optional(),
+  useWashCard: z.boolean().optional(),
 };
 
 export function validateBenefitsInput(

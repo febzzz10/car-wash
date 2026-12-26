@@ -6,6 +6,7 @@ import {
   MapPin,
   Plus,
   RotateCcw,
+  ScanLine,
   UserRoundSearch,
   VideoOff,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth";
+import { PlateScannerDialog } from "../components/plate-scanner";
 import {
   Button,
   Card,
@@ -41,7 +43,7 @@ import {
   STEP_IDS,
   WASH_DRAFT_STORAGE_KEY,
 } from "../lib/wizard-draft";
-import { normalizePhone } from "@washpro/domain";
+import { normalizePhone, normalizeRegistration } from "@washpro/domain";
 import type {
   CustomerListPayload,
   CustomerRecord,
@@ -119,6 +121,14 @@ export default function NewWashPage() {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [customerDialog, setCustomerDialog] = useState(false);
   const [vehicleDialog, setVehicleDialog] = useState(false);
+  const [plateScannerTarget, setPlateScannerTarget] = useState<
+    "customer" | "vehicle" | null
+  >(null);
+  const [scannedRegistration, setScannedRegistration] = useState("");
+  const [switchCustomerCandidate, setSwitchCustomerCandidate] = useState<{
+    readonly customer: CustomerRecord;
+    readonly registration: string;
+  } | null>(null);
   const [explicitCustomer, setExplicitCustomer] =
     useState<CustomerRecord | null>(null);
   const { user } = useAuth();
@@ -249,6 +259,146 @@ export default function NewWashPage() {
     setStep((value) => Math.min(stepLabels.length - 1, value + 1));
   }
 
+  async function handleScannedPlateOnCustomerStep(registration: {
+    readonly display: string;
+    readonly search: string;
+  }) {
+    setScannedRegistration(registration.display);
+    try {
+      const payload = await api<CustomerListPayload>(
+        `/customers?search=${encodeURIComponent(registration.display)}&limit=50`,
+      );
+      const matchedCustomer = payload.customers.find((customer) =>
+        (customer.matching_registrations ?? []).some((reg) => {
+          try {
+            return normalizeRegistration(reg).search === registration.search;
+          } catch {
+            return false;
+          }
+        }),
+      );
+      if (matchedCustomer === undefined) {
+        setSearch(registration.display);
+        toast.success(
+          `No existing vehicle found for ${registration.display}. Select or add the customer to register it.`,
+        );
+        return;
+      }
+      setCustomerId(matchedCustomer.id);
+      setExplicitCustomer(matchedCustomer);
+      setSearch("");
+      setVehicleId("");
+      const detail = await api<{
+        readonly vehicles?: readonly VehicleRecord[];
+      }>(`/customers/${matchedCustomer.id}`).catch(() => null);
+      const matchedVehicle = (detail?.vehicles ?? []).find((vehicle) => {
+        if (vehicle.status !== "ACTIVE") return false;
+        try {
+          return (
+            normalizeRegistration(vehicle.registration_number).search ===
+            registration.search
+          );
+        } catch {
+          return false;
+        }
+      });
+      if (matchedVehicle !== undefined) {
+        setVehicleId(matchedVehicle.id);
+        toast.success(
+          `Matched ${matchedCustomer.full_name} · ${matchedVehicle.registration_number}`,
+        );
+      } else {
+        toast.success(`Matched ${matchedCustomer.full_name}`);
+      }
+    } catch {
+      setSearch(registration.display);
+    }
+  }
+
+  async function handleScannedPlateOnVehicleStep(registration: {
+    readonly display: string;
+    readonly search: string;
+  }) {
+    setScannedRegistration(registration.display);
+    const localMatch = availableVehicles.find((vehicle) => {
+      try {
+        return (
+          normalizeRegistration(vehicle.registration_number).search ===
+          registration.search
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (localMatch !== undefined) {
+      setVehicleId(localMatch.id);
+      toast.success(`Selected vehicle ${localMatch.registration_number}`);
+      return;
+    }
+
+    try {
+      const payload = await api<CustomerListPayload>(
+        `/customers?search=${encodeURIComponent(registration.display)}&limit=50`,
+      );
+      const ownerMatch = payload.customers.find(
+        (customer) =>
+          customer.id !== customerId &&
+          (customer.matching_registrations ?? []).some((reg) => {
+            try {
+              return normalizeRegistration(reg).search === registration.search;
+            } catch {
+              return false;
+            }
+          }),
+      );
+      if (ownerMatch !== undefined) {
+        setSwitchCustomerCandidate({
+          customer: ownerMatch,
+          registration: registration.display,
+        });
+        return;
+      }
+    } catch {
+      // Fall through to opening Add Vehicle dialog pre-filled.
+    }
+
+    setVehicleDialog(true);
+  }
+
+  async function switchToMatchedCustomer(
+    customer: CustomerRecord,
+    registrationDisplay: string,
+  ) {
+    setSwitchCustomerCandidate(null);
+    setCustomerId(customer.id);
+    setExplicitCustomer(customer);
+    setSearch("");
+    setVehicleId("");
+    try {
+      const targetSearch = normalizeRegistration(registrationDisplay).search;
+      const detail = await api<{
+        readonly vehicles?: readonly VehicleRecord[];
+      }>(`/customers/${customer.id}`);
+      const matchedVehicle = (detail.vehicles ?? []).find((vehicle) => {
+        if (vehicle.status !== "ACTIVE") return false;
+        try {
+          return (
+            normalizeRegistration(vehicle.registration_number).search ===
+            targetSearch
+          );
+        } catch {
+          return false;
+        }
+      });
+      if (matchedVehicle !== undefined) {
+        setVehicleId(matchedVehicle.id);
+      }
+    } catch {
+      // Customer switched; vehicle list will load automatically.
+    }
+    toast.success(`Switched to ${customer.full_name}`);
+  }
+
   async function createJob(
     requestedStatus?: "DRAFT" | "WAITING" | "IN_PROGRESS",
   ) {
@@ -329,6 +479,12 @@ export default function NewWashPage() {
                   placeholder="Name, phone, or registration number..."
                   value={search}
                 />
+                <Button
+                  onClick={() => setPlateScannerTarget("customer")}
+                  tone="secondary"
+                >
+                  <ScanLine size={17} /> Scan plate
+                </Button>
                 <Button
                   onClick={() => setCustomerDialog(true)}
                   tone="secondary"
@@ -480,7 +636,12 @@ export default function NewWashPage() {
               intro={`Active vehicles belonging to ${selectedCustomer?.full_name ?? "this customer"}.`}
             >
               <div className="selection-toolbar">
-                <span />
+                <Button
+                  onClick={() => setPlateScannerTarget("vehicle")}
+                  tone="secondary"
+                >
+                  <ScanLine size={17} /> Scan plate
+                </Button>
                 <Button onClick={() => setVehicleDialog(true)} tone="secondary">
                   <Plus size={17} /> Add vehicle
                 </Button>
@@ -740,14 +901,70 @@ export default function NewWashPage() {
       />
       <NewVehicleDialog
         customerId={customerId}
+        {...(scannedRegistration
+          ? { initialRegistration: scannedRegistration }
+          : {})}
+        key={`${customerId}-${scannedRegistration}-${vehicleDialog ? "open" : "closed"}`}
         onClose={() => setVehicleDialog(false)}
         onCreated={(vehicle) => {
           setVehicleId(vehicle.id);
+          setScannedRegistration("");
           setVehicleDialog(false);
           selectedCustomerDetail.reload();
         }}
         open={vehicleDialog}
       />
+      <PlateScannerDialog
+        onClose={() => setPlateScannerTarget(null)}
+        onConfirm={(registration) => {
+          const target = plateScannerTarget;
+          setPlateScannerTarget(null);
+          if (target === "customer") {
+            void handleScannedPlateOnCustomerStep(registration);
+          } else if (target === "vehicle") {
+            void handleScannedPlateOnVehicleStep(registration);
+          }
+        }}
+        open={plateScannerTarget !== null}
+      />
+      <Dialog
+        onClose={() => setSwitchCustomerCandidate(null)}
+        open={switchCustomerCandidate !== null}
+        title="Vehicle belongs to another customer"
+      >
+        {switchCustomerCandidate !== null ? (
+          <div className="dialog-form">
+            <p className="dialog-message">
+              <strong className="identifier">
+                {switchCustomerCandidate.registration}
+              </strong>{" "}
+              is already registered to{" "}
+              <strong>{switchCustomerCandidate.customer.full_name}</strong>.
+              Switch to that customer?
+            </p>
+            <div className="dialog-actions">
+              <Button
+                onClick={() => setSwitchCustomerCandidate(null)}
+                tone="secondary"
+                type="button"
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={() =>
+                  void switchToMatchedCustomer(
+                    switchCustomerCandidate.customer,
+                    switchCustomerCandidate.registration,
+                  )
+                }
+                type="button"
+              >
+                Switch to {switchCustomerCandidate.customer.full_name}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
     </>
   );
 }
@@ -1401,11 +1618,13 @@ function NewCustomerDialog({
 
 export function NewVehicleDialog({
   customerId,
+  initialRegistration,
   onClose,
   onCreated,
   open,
 }: {
   readonly customerId: string;
+  readonly initialRegistration?: string;
   readonly onClose: () => void;
   readonly onCreated: (vehicle: VehicleRecord) => void;
   readonly open: boolean;
@@ -1454,6 +1673,7 @@ export function NewVehicleDialog({
           <input
             autoCapitalize="characters"
             className="font-mono"
+            defaultValue={initialRegistration ?? ""}
             name="registrationNumber"
             required
           />

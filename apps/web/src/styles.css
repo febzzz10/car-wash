@@ -3595,3 +3595,114 @@ legend {
 .dialog-section-heading:first-child {
   margin-top: 0;
 }
+
+.plate-scanner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.plate-scanner__viewport,
+.plate-scanner__crop-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0f172a;
+  aspect-ratio: 4 / 3;
+}
+
+.plate-scanner__video,
+.plate-scanner__frame {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.plate-scanner__guide {
+  position: absolute;
+  left: 11%;
+  top: 36%;
+  width: 78%;
+  height: 28%;
+  border: 2px dashed rgba(255, 255, 255, 0.9);
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.4);
+  pointer-events: none;
+}
+
+.plate-scanner__crop-box {
+  position: absolute;
+  border: 2px solid #38bdf8;
+  border-radius: 6px;
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.45);
+  pointer-events: none;
+}
+
+.plate-scanner__crop-preview {
+  width: 100%;
+  max-height: 140px;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+}
+
+.plate-scanner__presets,
+.plate-scanner__actions,
+.plate-scanner__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.plate-scanner__sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+}
+
+.plate-scanner__sliders label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.plate-scanner__reading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.plate-scanner__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+
+.plate-scanner__status--high {
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.plate-scanner__status--medium,
+.plate-scanner__status--low {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.plate-scanner__chip {
+  padding: 0.35rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  font-size: 0.8rem;
+  cursor: pointer;
+}

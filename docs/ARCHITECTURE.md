@@ -30,6 +30,7 @@ washpro-web (Cloudflare Worker, public)
 | washpro-uploads-dev | R2 | `env.UPLOADS` | Photo/file uploads |
 | washpro-invoices-dev | R2 | `env.INVOICES` | Generated invoice PDFs |
 | Cache KV | KV | `env.CACHE` | Rate limiting, temporary data |
+| Workers AI | AI | `env.AI` | Primary server-side vision OCR for number plate reading (`POST /api/v1/anpr/read`) |
 
 ## Frontend (apps/web)
 

@@ -151,6 +151,10 @@ export function validateProductionConfig(config, options = {}) {
     );
   }
 
+  if (config?.ai?.binding !== "AI") {
+    errors.push('Workers AI binding must be configured with binding "AI".');
+  }
+
   const baseUrl = config?.vars?.LOCATIONIQ_BASE_URL;
   if (
     typeof baseUrl !== "string" ||

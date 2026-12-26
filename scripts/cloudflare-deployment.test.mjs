@@ -208,3 +208,7 @@ test("API wrangler defines geocode secrets", () => {
     );
   }
 });
+
+test("API wrangler defines Workers AI binding", () => {
+  assert.equal(parsedWrangler.config.ai?.binding, "AI");
+});

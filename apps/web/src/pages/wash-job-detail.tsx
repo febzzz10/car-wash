@@ -136,7 +136,7 @@ export default function WashJobDetailPage() {
     const handle = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(handle);
   }, []);
-  const timerSyncRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timerSyncRef = useRef<number | null>(null);
   const jobStatus = job.data?.status;
   const reloadJob = job.reload;
   const reloadTimer = timer.reload;

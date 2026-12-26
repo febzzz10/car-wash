@@ -153,6 +153,14 @@ The `assertNotLastAdmin()` function prevents disabling or demoting the last acti
 - Once captured (`CAPTURED`), the session's login location is immutable; subsequent calls return the recorded location without overwriting it.
 - Admin login history (`GET /api/v1/users/login-history`) requires `requireAdmin` + `requirePermission("users.manage")` and is strictly scoped to the session organization.
 
+## Hybrid OCR number plate reading (ANPR)
+
+- `POST /api/v1/anpr/read` requires session auth, CSRF, and `wash_jobs.create` permission. It enforces a per-user/IP KV rate limit (60 requests/hour + 10 burst, hashed key) and strict Zod validation (JPEG/PNG/WebP data URLs ≤ ~400 KB; base64 payloads are never echoed in errors).
+- Cropped plate images are processed strictly in-memory for Cloudflare Workers AI inference (`@cf/meta/llama-4-scout-17b-16e-instruct` with `@cf/google/gemma-3-12b-it` fallback) and are never persisted to R2, D1, KV, or audit logs.
+- On-device fallback runs single-threaded `onnxruntime-web` with self-hosted Apache-2.0 PaddleOCR weights served from same-origin `/anpr/*` (immutable HTTP cache, zero third-party CDN calls).
+- `apps/web/public/_headers` adds `'wasm-unsafe-eval'` to `script-src` (narrowest CSP token for WebAssembly compilation; does not enable `eval()` or `new Function()`). `connect-src 'self'` and COOP/COEP remain unchanged.
+- OCR output is always treated as an untrusted suggestion: staff must visually confirm or edit the normalized registration number before any customer/vehicle lookup runs.
+
 ## Reporting security issues
 
 Security-sensitive changes must be reviewed against this document before deployment. Any weakening of these rules requires explicit approval and an entry in `DECISIONS.md`.

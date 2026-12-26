@@ -186,6 +186,7 @@ export const ERROR_CODES = [
   "WASH_CARD_NOT_ELIGIBLE",
   "WASH_CARD_EXPIRED",
   "WASH_CARD_STACKING_NOT_ALLOWED",
+  "ANPR_UNAVAILABLE",
   "INTERNAL_ERROR",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

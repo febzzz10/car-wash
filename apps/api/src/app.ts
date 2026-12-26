@@ -3,6 +3,7 @@ import { Hono } from "hono";
 
 import { ApiError, unhandledErrorBody } from "./http/errors";
 import { requireAdmin, requireSession } from "./middleware/auth";
+import { anprRoutes } from "./routes/anpr";
 import { auditRoutes } from "./routes/audit";
 import { protectedAuthRoutes, publicAuthRoutes } from "./routes/auth";
 import { bootstrapRoutes } from "./routes/bootstrap";
@@ -88,6 +89,7 @@ app.route("/api/v1/bootstrap", bootstrapRoutes);
 
 const protectedApi = new Hono<AppBindings>();
 protectedApi.use("*", requireSession);
+protectedApi.route("/anpr", anprRoutes);
 protectedApi.route("/auth", protectedAuthRoutes);
 protectedApi.route("/audit-logs", auditRoutes);
 protectedApi.route("/customers", customerRoutes);

@@ -1,6 +1,7 @@
 interface Env {
   ADMIN_LOGIN_EMAIL: string;
   ADMIN_LOGIN_PASSWORD: string;
+  AI?: Ai;
   ALLOWED_ORIGINS: string;
   APP_ENV: string;
   AUTH_MODE: string;

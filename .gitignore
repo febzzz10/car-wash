@@ -23,3 +23,5 @@ apps/api/scripts/**/*.js
 apps/api/vitest.config.js
 .gstack/
 .opencode/
+apps/web/public/anpr/
+apps/web/.anpr-cache/

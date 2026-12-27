@@ -324,12 +324,11 @@ export function PlateScannerDialog({
               <p className="plate-scanner__offline-hint" role="status">
                 Offline plate OCR ready
               </p>
-            ) : offlineModelState === "unavailable" &&
-              typeof navigator !== "undefined" &&
-              navigator.onLine === false ? (
+            ) : offlineModelState === "unavailable" ? (
               <p className="plate-scanner__offline-hint" role="status">
-                Offline plate OCR not cached yet — open Scan plate once while
-                online.
+                {typeof navigator !== "undefined" && navigator.onLine === false
+                  ? "Offline plate OCR not cached yet — open Scan plate once while online."
+                  : "Offline plate OCR unavailable on this browser."}
               </p>
             ) : null}
             <div className="plate-scanner__actions">

@@ -201,9 +201,26 @@ const MODEL_CACHE_NAME = "washpro-anpr-v1";
 
 let cachedSessionPromise: Promise<OnnxSessionLike> | null = null;
 let sessionReady = false;
+let lastOnnxError: string | null = null;
+
+function formatSafeError(error: unknown): string {
+  if (error instanceof Error) {
+    const cleanMsg = error.message
+      .replace(/https?:\/\/\S+/gu, "[url]")
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, 100);
+    return cleanMsg ? `${error.name}: ${cleanMsg}` : error.name;
+  }
+  return "Unable to initialize offline OCR.";
+}
 
 export function isOnnxOcrReady(): boolean {
   return sessionReady;
+}
+
+export function getLastOnnxError(): string | null {
+  return lastOnnxError;
 }
 
 async function loadModelSource(): Promise<Uint8Array | string> {
@@ -258,10 +275,12 @@ async function getOnnxSession(): Promise<OnnxSessionLike> {
             executionProviders: ["wasm"],
           });
     sessionReady = true;
+    lastOnnxError = null;
     return session as unknown as OnnxSessionLike;
   })().catch((error: unknown) => {
     cachedSessionPromise = null;
     sessionReady = false;
+    lastOnnxError = formatSafeError(error);
     throw error;
   });
   return cachedSessionPromise;

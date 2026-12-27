@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, type ReactNode } from "react";
 import {
   Navigate,
   Outlet,
@@ -74,6 +74,31 @@ function Suspended({ children }: { readonly children: ReactNode }) {
 function Protected() {
   const { loading, requiresLoginLocation, user } = useAuth();
   const location = useLocation();
+  const canPrewarm =
+    !loading && user !== null && requiresLoginLocation !== true;
+
+  useEffect(() => {
+    if (!canPrewarm) return;
+    let cancelled = false;
+    const warm = () => {
+      if (cancelled || navigator.onLine === false) return;
+      void import("./lib/plate-onnx-ocr")
+        .then(({ isOnnxOcrReady, prewarmOnnxOcr }) => {
+          if (!cancelled && !isOnnxOcrReady()) {
+            void prewarmOnnxOcr();
+          }
+        })
+        .catch(() => undefined);
+    };
+    const timerId = window.setTimeout(warm, 1500);
+    window.addEventListener("online", warm);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      window.removeEventListener("online", warm);
+    };
+  }, [canPrewarm]);
+
   if (loading) return <LoadingPage />;
   if (user === null)
     return <Navigate replace state={{ from: location.pathname }} to="/login" />;

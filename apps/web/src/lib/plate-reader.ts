@@ -1,6 +1,6 @@
 import { api, jsonBody } from "./api";
 import { toCandidates, type PlateCandidate } from "./plate-normalise";
-import { readPlateWithOnnx } from "./plate-onnx-ocr";
+import { isOnnxOcrReady, readPlateWithOnnx } from "./plate-onnx-ocr";
 import { canvasToPlateJpegDataUrl } from "./plate-preprocess";
 
 export type PlateReadSource = "workers_ai" | "on_device";
@@ -88,9 +88,11 @@ export async function readNumberPlate(
   } catch {
     const offline =
       typeof navigator !== "undefined" && navigator.onLine === false;
+    const modelNotReady =
+      offline && (deps.onDeviceReader !== undefined || !isOnnxOcrReady());
     return {
       candidates: [],
-      fallbackError: offline ? "offline_model_not_ready" : "ocr_failed",
+      fallbackError: modelNotReady ? "offline_model_not_ready" : "ocr_failed",
       fallbackUsed: true,
       source: "on_device",
     };

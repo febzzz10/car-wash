@@ -442,4 +442,62 @@ describe("GET /api/v1/invoices/:id/whatsapp-action (route wiring)", () => {
     const response = await whatsappAction("whatever", {});
     expect(response.status).toBe(401);
   });
+
+  it("normalizes legacy invoices.share permission to invoices.send for WhatsApp, session, and users endpoints", async () => {
+    const legacyRawToken = "whatsapp-legacy-share-session-token";
+    const legacyTokenHash = await hashSessionToken(
+      legacyRawToken,
+      env.SESSION_PEPPER,
+    );
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO users (id, organization_id, default_branch_id, full_name, username, username_normalized, password_hash, role, status, permissions_json, created_at, updated_at) VALUES ('staff-wa-legacy', 'org-wa', 'branch-wa', 'Wa Legacy Staff', 'wa-staff-legacy', 'wa-staff-legacy', 'unused', 'STAFF', 'ACTIVE', '[\"wash_jobs.create\",\"invoices.share\"]', ?, ?)",
+      ).bind(timestamp, timestamp),
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO user_sessions (id, organization_id, user_id, token_hash, status, created_at, last_seen_at, expires_at) VALUES ('session-wa-legacy', 'org-wa', 'staff-wa-legacy', ?, 'ACTIVE', ?, ?, '2099-01-01T00:00:00.000Z')",
+      ).bind(legacyTokenHash, timestamp, timestamp),
+    ]);
+    const { jobId } = await createCustomerJob("customer-wa-legacy");
+    const invoiceId = await generateInvoice(jobId, "wa-gen-legacy-00001");
+
+    const waResponse = await whatsappAction(invoiceId, {
+      cookie: `__Host-washpro_session=${legacyRawToken}`,
+    });
+    expect(waResponse.status).toBe(200);
+    const waBody = await waResponse.json<{
+      data: { whatsappUrl: string | null };
+    }>();
+    expect(waBody.data.whatsappUrl).toMatch(
+      /^https:\/\/wa\.me\/919876500000\?text=/u,
+    );
+
+    const sessionResponse = await app.request(
+      "/api/v1/auth/session",
+      { headers: { cookie: `__Host-washpro_session=${legacyRawToken}` } },
+      env,
+    );
+    expect(sessionResponse.status).toBe(200);
+    const sessionBody = await sessionResponse.json<{
+      data: { user: { permissions: readonly string[] } };
+    }>();
+    expect(sessionBody.data.user.permissions).toContain("invoices.send");
+    expect(sessionBody.data.user.permissions).not.toContain("invoices.share");
+
+    const usersResponse = await app.request(
+      "/api/v1/users",
+      { headers: { cookie: `__Host-washpro_session=${rawToken}` } },
+      env,
+    );
+    expect(usersResponse.status).toBe(200);
+    const usersBody = await usersResponse.json<{
+      data: readonly { id: string; permissions_json: string }[];
+    }>();
+    const legacyUser = usersBody.data.find((u) => u.id === "staff-wa-legacy");
+    expect(legacyUser).toBeDefined();
+    const parsedPermissions = JSON.parse(
+      legacyUser!.permissions_json,
+    ) as readonly string[];
+    expect(parsedPermissions).toContain("invoices.send");
+    expect(parsedPermissions).not.toContain("invoices.share");
+  });
 });

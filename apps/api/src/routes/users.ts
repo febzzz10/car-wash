@@ -8,7 +8,11 @@ import { Hono } from "hono";
 import { z } from "zod";
 
 import { ApiError } from "../http/errors";
-import { requireAdmin, requirePermission } from "../middleware/auth";
+import {
+  parsePermissions,
+  requireAdmin,
+  requirePermission,
+} from "../middleware/auth";
 import { hashPassword, passwordPolicyError } from "../security/passwords";
 import { auditStatement, auditStatementIf } from "../services/audit";
 import { loadSettings, stringSetting } from "../services/settings";
@@ -81,6 +85,17 @@ async function assertNotLastAdmin(
     );
 }
 
+function normalizeUserPermissionsRow<T extends Record<string, unknown>>(
+  row: T,
+): T {
+  const raw =
+    typeof row.permissions_json === "string" ? row.permissions_json : null;
+  return {
+    ...row,
+    permissions_json: JSON.stringify(parsePermissions(raw)),
+  };
+}
+
 export const userRoutes = new Hono<AppBindings>();
 userRoutes.use("*", requireAdmin, requirePermission("users.manage"));
 
@@ -90,8 +105,11 @@ userRoutes.get("/", async (c) => {
     "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, last_login_location_place, last_login_location_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE organization_id = ? ORDER BY CASE role WHEN 'ADMIN' THEN 0 ELSE 1 END, full_name",
   )
     .bind(auth.organizationId)
-    .all();
-  return c.json({ data: result.results, success: true });
+    .all<Record<string, unknown>>();
+  return c.json({
+    data: result.results.map((row) => normalizeUserPermissionsRow(row)),
+    success: true,
+  });
 });
 
 userRoutes.post("/", async (c) => {
@@ -303,10 +321,10 @@ userRoutes.get("/:id", async (c) => {
     "SELECT id, default_branch_id, full_name, username, email, phone, employee_code, role, status, permissions_json, must_change_password, failed_login_count, locked_until, last_login_at, last_login_location_place, last_login_location_at, password_changed_at, disabled_at, disabled_reason, created_at, updated_at, version FROM users WHERE id = ? AND organization_id = ?",
   )
     .bind(c.req.param("id"), auth.organizationId)
-    .first();
+    .first<Record<string, unknown>>();
   if (user === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "User not found.");
-  return c.json({ data: user, success: true });
+  return c.json({ data: normalizeUserPermissionsRow(user), success: true });
 });
 
 userRoutes.patch("/:id", async (c) => {
@@ -388,18 +406,20 @@ userRoutes.patch("/:id", async (c) => {
     "SELECT id, full_name, email, phone, employee_code, role, status, permissions_json, version FROM users WHERE id = ?",
   )
     .bind(c.req.param("id"))
-    .first();
+    .first<Record<string, unknown>>();
+  const normalizedUpdated =
+    updated === null ? null : normalizeUserPermissionsRow(updated);
   await auditStatement(c.env, {
     action: "USER_UPDATED",
     auth,
-    next: updated,
+    next: normalizedUpdated,
     previous,
     recordId: c.req.param("id"),
     recordType: "USER",
     requestId: c.get("requestId"),
     severity: "WARNING",
   }).run();
-  return c.json({ data: updated, success: true });
+  return c.json({ data: normalizedUpdated, success: true });
 });
 
 for (const [path, status, action] of [

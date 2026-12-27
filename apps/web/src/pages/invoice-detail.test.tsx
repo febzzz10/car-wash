@@ -439,4 +439,46 @@ describe("Invoice Detail page — WhatsApp customer message", () => {
     expect(toastMocks.error).not.toHaveBeenCalled();
     expect(toastMocks.success).not.toHaveBeenCalled();
   });
+
+  it("enables WhatsApp fetch and link for staff with invoices.send permission", () => {
+    const base = staffUser();
+    vi.mocked(useAuth).mockImplementation(() => ({
+      ...base,
+      user: { ...base.user!, permissions: ["invoices.send"] },
+    }));
+    renderPage();
+    expect(vi.mocked(useApiData)).toHaveBeenCalledWith(
+      "/invoices/inv-1/whatsapp-action",
+      true,
+    );
+    const link = screen.getByRole("link", { name: /Open WhatsApp/i });
+    expect(link.getAttribute("href")).toContain("wa.me/919999999999?text=");
+  });
+
+  it("disables WhatsApp fetch and communication actions for staff without invoices.send permission", () => {
+    vi.mocked(useAuth).mockImplementation(() => staffUser());
+    renderPage();
+    expect(vi.mocked(useApiData)).toHaveBeenCalledWith(
+      "/invoices/inv-1/whatsapp-action",
+      false,
+    );
+    expect(
+      screen.queryByRole("link", { name: /Open WhatsApp/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Open WhatsApp/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Send Invoice PDF/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText("Permission required to send WhatsApp messages."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("WhatsApp message unavailable."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Permission required to send invoice emails."),
+    ).toBeInTheDocument();
+  });
 });

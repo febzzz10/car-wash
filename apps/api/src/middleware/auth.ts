@@ -29,16 +29,25 @@ interface SessionRow {
   readonly user_status: UserStatus;
 }
 
-function parsePermissions(value: string | null): readonly Permission[] {
+const legacyPermissionAliases: Readonly<Record<string, Permission>> = {
+  "invoices.share": "invoices.send",
+};
+
+export function parsePermissions(value: string | null): readonly Permission[] {
   if (value === null) return [];
   try {
     const parsed: unknown = JSON.parse(value);
     if (!Array.isArray(parsed)) return [];
     const allowed = new Set<string>(PERMISSIONS);
-    return parsed.filter(
-      (permission): permission is Permission =>
-        typeof permission === "string" && allowed.has(permission),
-    );
+    const normalized = new Set<Permission>();
+    for (const permission of parsed) {
+      if (typeof permission !== "string") continue;
+      const canonical = legacyPermissionAliases[permission] ?? permission;
+      if (allowed.has(canonical)) {
+        normalized.add(canonical as Permission);
+      }
+    }
+    return Array.from(normalized);
   } catch {
     return [];
   }

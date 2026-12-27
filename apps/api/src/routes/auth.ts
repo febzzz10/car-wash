@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { ApiError } from "../http/errors";
 import { assertAllowedOrigin, clientIp } from "../http/request";
-import { sessionCookieName } from "../middleware/auth";
+import { parsePermissions, sessionCookieName } from "../middleware/auth";
 import { randomToken } from "../security/encoding";
 import {
   hashPassword,
@@ -258,7 +258,7 @@ async function createWashProSession(
       branchId: user.default_branch_id,
       fullName: user.full_name,
       id: user.id,
-      permissions: JSON.parse(user.permissions_json ?? "[]") as unknown,
+      permissions: parsePermissions(user.permissions_json),
       role: user.role,
       username: user.username,
     },

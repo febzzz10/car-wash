@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 
+import { useAuth } from "../auth";
 import {
   Button,
   Card,
@@ -58,10 +59,16 @@ interface InvoiceDetail {
 }
 export default function InvoiceDetailPage() {
   const { id = "" } = useParams();
+  const { user } = useAuth();
+  const canSendInvoice =
+    user?.role === "ADMIN" ||
+    (user?.permissions.includes("invoices.send") ?? false) ||
+    (user?.permissions.includes("invoices.share") ?? false);
   const maskPhone = useMaskedPhone();
   const invoice = useApiData<InvoiceDetail>(`/invoices/${id}`);
   const whatsapp = useApiData<{ whatsappUrl: string | null }>(
     `/invoices/${id}/whatsapp-action`,
+    canSendInvoice,
   );
   const toast = useToast();
   const [sending, setSending] = useState(false);
@@ -129,7 +136,7 @@ export default function InvoiceDetailPage() {
     );
   const item = invoice.data;
   const whatsappUrl =
-    whatsapp.loading || whatsapp.error !== null
+    !canSendInvoice || whatsapp.loading || whatsapp.error !== null
       ? null
       : (whatsapp.data?.whatsappUrl ?? null);
   return (
@@ -278,7 +285,7 @@ export default function InvoiceDetailPage() {
                 Send a wash completion message to the customer's WhatsApp.
               </p>
               {whatsappUrl === null ? (
-                <Button disabled busy={whatsapp.loading}>
+                <Button disabled busy={canSendInvoice && whatsapp.loading}>
                   <MessageCircle size={18} /> Open WhatsApp
                 </Button>
               ) : (
@@ -291,7 +298,11 @@ export default function InvoiceDetailPage() {
                   <MessageCircle size={18} /> Open WhatsApp
                 </a>
               )}
-              {whatsapp.error !== null ? (
+              {!canSendInvoice ? (
+                <p className="muted">
+                  Permission required to send WhatsApp messages.
+                </p>
+              ) : whatsapp.error !== null ? (
                 <p className="muted">WhatsApp message unavailable.</p>
               ) : whatsapp.loading ? null : whatsappUrl === null ? (
                 <p className="muted">
@@ -313,15 +324,22 @@ export default function InvoiceDetailPage() {
               <Button
                 onClick={() => void sendEmail()}
                 busy={sending}
-                disabled={invoice.data.customer_email_snapshot === null}
+                disabled={
+                  !canSendInvoice ||
+                  invoice.data.customer_email_snapshot === null
+                }
               >
                 <Mail size={18} /> {sending ? "Sending…" : "Send Invoice PDF"}
               </Button>
-              {invoice.data.customer_email_snapshot === null && (
+              {!canSendInvoice ? (
+                <p className="muted">
+                  Permission required to send invoice emails.
+                </p>
+              ) : invoice.data.customer_email_snapshot === null ? (
                 <p className="muted">
                   No email address available for this customer.
                 </p>
-              )}
+              ) : null}
             </div>
           </Card>
         </aside>

@@ -219,7 +219,7 @@ describe("hybrid_admin_staff authentication", () => {
       id: "staff-ravi",
       role: "STAFF",
       username: "ravi.staff",
-      permissions: ["CUSTOMERS_VIEW"],
+      permissions: ["customers.read"],
     });
 
     const result = await loginStaff("RAVI.STAFF");
@@ -238,7 +238,7 @@ describe("hybrid_admin_staff authentication", () => {
     }>();
     expect(body.data?.user?.id).toBe("staff-ravi");
     expect(body.data?.user?.role).toBe("STAFF");
-    expect(body.data?.user?.permissions).toEqual(["CUSTOMERS_VIEW"]);
+    expect(body.data?.user?.permissions).toEqual(["customers.read"]);
     expect(body.data?.user?.branchId).toBe("branch-1");
     expect(body.data?.user?.username).toBe("ravi.staff");
 

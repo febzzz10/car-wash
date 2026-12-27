@@ -64,52 +64,66 @@ export function isLikelyTwoLinePlate(width: number, height: number): boolean {
   return height / width > 0.45;
 }
 
-export function computePaddleInputWidth(
-  sourceWidth: number,
-  sourceHeight: number,
-  targetHeight = 48,
-  maxWidth = 320,
-): number {
-  if (sourceWidth <= 0 || sourceHeight <= 0) return targetHeight;
-  const ratio = sourceWidth / sourceHeight;
-  const scaled = Math.ceil(targetHeight * ratio);
-  return Math.max(16, Math.min(maxWidth, scaled));
-}
+export const FAST_PLATE_HEIGHT = 64;
+export const FAST_PLATE_WIDTH = 160;
+export const FAST_PLATE_PAD_VALUE = 114;
 
-export function buildPaddleRecTensor(
+export function buildFastPlateTensor(
   imageData: ImageData,
-  targetHeight = 48,
-  maxWidth = 320,
+  targetHeight = FAST_PLATE_HEIGHT,
+  targetWidth = FAST_PLATE_WIDTH,
+  padValue = FAST_PLATE_PAD_VALUE,
 ): {
-  readonly data: Float32Array;
-  readonly dims: readonly [1, 3, number, number];
+  readonly data: Uint8Array;
+  readonly dims: readonly [1, number, number, 1];
 } {
   const srcW = Math.max(1, imageData.width);
   const srcH = Math.max(1, imageData.height);
-  const outW = computePaddleInputWidth(srcW, srcH, targetHeight, maxWidth);
-  const outH = targetHeight;
-  const planeSize = outH * outW;
-  const data = new Float32Array(3 * planeSize);
-  const pixels = imageData.data;
+  const scale = Math.min(targetWidth / srcW, targetHeight / srcH);
+  const newW = Math.max(1, Math.min(targetWidth, Math.round(srcW * scale)));
+  const newH = Math.max(1, Math.min(targetHeight, Math.round(srcH * scale)));
+  const offsetX = Math.floor((targetWidth - newW) / 2);
+  const offsetY = Math.floor((targetHeight - newH) / 2);
 
-  // Bilinear-free fast nearest-neighbour sampling into normalized CHW [-1, 1].
-  for (let y = 0; y < outH; y += 1) {
-    const sy = Math.min(srcH - 1, Math.floor((y * srcH) / outH));
-    for (let x = 0; x < outW; x += 1) {
-      const sx = Math.min(srcW - 1, Math.floor((x * srcW) / outW));
-      const srcIdx = (sy * srcW + sx) * 4;
-      const dstIdx = y * outW + x;
-      const r = pixels[srcIdx] ?? 0;
-      const g = pixels[srcIdx + 1] ?? 0;
-      const b = pixels[srcIdx + 2] ?? 0;
-      // PaddleOCR expects OpenCV BGR channel order normalized to [-1, 1].
-      data[dstIdx] = (b / 255 - 0.5) / 0.5;
-      data[planeSize + dstIdx] = (g / 255 - 0.5) / 0.5;
-      data[2 * planeSize + dstIdx] = (r / 255 - 0.5) / 0.5;
+  const pixels = imageData.data;
+  const gray = new Float32Array(srcW * srcH);
+  for (let i = 0; i < srcW * srcH; i += 1) {
+    const r = pixels[i * 4] ?? 0;
+    const g = pixels[i * 4 + 1] ?? 0;
+    const b = pixels[i * 4 + 2] ?? 0;
+    gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  const data = new Uint8Array(targetHeight * targetWidth);
+  data.fill(Math.max(0, Math.min(255, Math.round(padValue))));
+
+  for (let dy = 0; dy < newH; dy += 1) {
+    const sy = ((dy + 0.5) * srcH) / newH - 0.5;
+    const sy0 = Math.max(0, Math.min(srcH - 1, Math.floor(sy)));
+    const sy1 = Math.max(0, Math.min(srcH - 1, sy0 + 1));
+    const wy = Math.max(0, Math.min(1, sy - sy0));
+
+    for (let dx = 0; dx < newW; dx += 1) {
+      const sx = ((dx + 0.5) * srcW) / newW - 0.5;
+      const sx0 = Math.max(0, Math.min(srcW - 1, Math.floor(sx)));
+      const sx1 = Math.max(0, Math.min(srcW - 1, sx0 + 1));
+      const wx = Math.max(0, Math.min(1, sx - sx0));
+
+      const v00 = gray[sy0 * srcW + sx0] ?? 0;
+      const v01 = gray[sy0 * srcW + sx1] ?? 0;
+      const v10 = gray[sy1 * srcW + sx0] ?? 0;
+      const v11 = gray[sy1 * srcW + sx1] ?? 0;
+      const top = v00 * (1 - wx) + v01 * wx;
+      const bottom = v10 * (1 - wx) + v11 * wx;
+      const val = top * (1 - wy) + bottom * wy;
+      data[(offsetY + dy) * targetWidth + (offsetX + dx)] = Math.max(
+        0,
+        Math.min(255, Math.round(val)),
+      );
     }
   }
 
-  return { data, dims: [1, 3, outH, outW] };
+  return { data, dims: [1, targetHeight, targetWidth, 1] };
 }
 
 function sourceDimensions(
@@ -165,24 +179,6 @@ export function cropPlateCanvas(
       rect.width,
       rect.height,
     );
-  }
-  return canvas;
-}
-
-export function sliceHorizontalCanvas(
-  source: HTMLCanvasElement,
-  startRatio: number,
-  endRatio: number,
-): HTMLCanvasElement {
-  const y0 = Math.max(0, Math.floor(source.height * startRatio));
-  const y1 = Math.min(source.height, Math.ceil(source.height * endRatio));
-  const h = Math.max(1, y1 - y0);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, source.width);
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (ctx !== null) {
-    ctx.drawImage(source, 0, y0, canvas.width, h, 0, 0, canvas.width, h);
   }
   return canvas;
 }

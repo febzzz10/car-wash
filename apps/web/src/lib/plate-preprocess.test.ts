@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  buildPaddleRecTensor,
-  computePaddleInputWidth,
+  buildFastPlateTensor,
   DEFAULT_BIKE_CROP,
   DEFAULT_CAR_CROP,
+  FAST_PLATE_HEIGHT,
+  FAST_PLATE_PAD_VALUE,
+  FAST_PLATE_WIDTH,
   isLikelyTwoLinePlate,
   resolveCropRect,
 } from "./plate-preprocess";
@@ -29,38 +31,46 @@ describe("plate-preprocess", () => {
     expect(DEFAULT_CAR_CROP.height).toBeLessThan(DEFAULT_BIKE_CROP.height);
   });
 
-  it("builds normalized CHW Float32Array tensor for PaddleOCR", () => {
-    expect(computePaddleInputWidth(400, 100, 48, 320)).toBe(192);
-    expect(computePaddleInputWidth(1000, 50, 48, 320)).toBe(320);
+  it("builds letterboxed grayscale Uint8Array tensor for fast-plate-ocr", () => {
+    const srcW = 160;
+    const srcH = 32;
+    const pixels = new Uint8ClampedArray(srcW * srcH * 4);
+    // Pure white image -> 255 inside centered band, 114 padding top/bottom
+    for (let i = 0; i < srcW * srcH; i += 1) {
+      pixels[i * 4] = 255;
+      pixels[i * 4 + 1] = 255;
+      pixels[i * 4 + 2] = 255;
+      pixels[i * 4 + 3] = 255;
+    }
+    const imageData = { data: pixels, height: srcH, width: srcW } as ImageData;
+    const tensor = buildFastPlateTensor(imageData);
 
-    const pixels = new Uint8ClampedArray(4 * 2 * 4);
-    // White pixel at (0,0) -> +1.0 across channels
-    pixels[0] = 255;
-    pixels[1] = 255;
-    pixels[2] = 255;
-    pixels[3] = 255;
-    const imageData = { data: pixels, height: 2, width: 4 } as ImageData;
-    const tensor = buildPaddleRecTensor(imageData, 48, 320);
-
-    expect(tensor.dims).toEqual([1, 3, 48, 96]);
-    expect(tensor.data.length).toBe(3 * 48 * 96);
-    expect(tensor.data[0]).toBeCloseTo(1, 5);
-    expect(tensor.data[tensor.dims[2] * tensor.dims[3]]).toBeCloseTo(1, 5);
+    expect(tensor.dims).toEqual([1, FAST_PLATE_HEIGHT, FAST_PLATE_WIDTH, 1]);
+    expect(tensor.data).toBeInstanceOf(Uint8Array);
+    expect(tensor.data.length).toBe(FAST_PLATE_HEIGHT * FAST_PLATE_WIDTH);
+    // Top row is letterbox padding (114)
+    expect(tensor.data[0]).toBe(FAST_PLATE_PAD_VALUE);
+    // Center row is white image (255)
+    expect(tensor.data[32 * FAST_PLATE_WIDTH + 80]).toBe(255);
+    // Bottom row is letterbox padding (114)
+    expect(tensor.data[63 * FAST_PLATE_WIDTH + 80]).toBe(FAST_PLATE_PAD_VALUE);
   });
 
-  it("encodes channels in BGR order for PaddleOCR", () => {
-    const pixels = new Uint8ClampedArray(4 * 2 * 4);
-    // Pure red pixel at (0,0) -> B=-1, G=-1, R=+1
-    pixels[0] = 255;
-    pixels[1] = 0;
-    pixels[2] = 0;
-    pixels[3] = 255;
-    const imageData = { data: pixels, height: 2, width: 4 } as ImageData;
-    const tensor = buildPaddleRecTensor(imageData, 48, 320);
-    const planeSize = tensor.dims[2] * tensor.dims[3];
+  it("uses OpenCV grayscale weighting (0.299R + 0.587G + 0.114B)", () => {
+    const srcW = 160;
+    const srcH = 64;
+    const pixels = new Uint8ClampedArray(srcW * srcH * 4);
+    // Pure red -> round(0.299 * 255) = 76
+    for (let i = 0; i < srcW * srcH; i += 1) {
+      pixels[i * 4] = 255;
+      pixels[i * 4 + 1] = 0;
+      pixels[i * 4 + 2] = 0;
+      pixels[i * 4 + 3] = 255;
+    }
+    const imageData = { data: pixels, height: srcH, width: srcW } as ImageData;
+    const tensor = buildFastPlateTensor(imageData);
 
-    expect(tensor.data[0]).toBeCloseTo(-1, 5);
-    expect(tensor.data[planeSize]).toBeCloseTo(-1, 5);
-    expect(tensor.data[2 * planeSize]).toBeCloseTo(1, 5);
+    expect(tensor.data[0]).toBe(76);
+    expect(tensor.data[32 * FAST_PLATE_WIDTH + 80]).toBe(76);
   });
 });

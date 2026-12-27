@@ -1,6 +1,6 @@
 import { api, jsonBody } from "./api";
 import { toCandidates, type PlateCandidate } from "./plate-normalise";
-import { readPlateWithPaddleOnnx } from "./plate-paddle-ocr";
+import { readPlateWithOnnx } from "./plate-onnx-ocr";
 import { canvasToPlateJpegDataUrl } from "./plate-preprocess";
 
 export type PlateReadSource = "workers_ai" | "on_device";
@@ -47,7 +47,7 @@ export async function readNumberPlate(
   deps: PlateReaderDeps = {},
 ): Promise<PlateReadOutcome> {
   const cloudReader = deps.cloudReader ?? defaultCloudReader;
-  const onDeviceReader = deps.onDeviceReader ?? readPlateWithPaddleOnnx;
+  const onDeviceReader = deps.onDeviceReader ?? readPlateWithOnnx;
   const cloudTimeoutMs = deps.cloudTimeoutMs ?? 15_000;
 
   const controller = new AbortController();

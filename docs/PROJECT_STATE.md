@@ -6,7 +6,7 @@ _Last updated: 2026-12-27_
 
 | Worker      | Version ID                             | Commit    |
 | ----------- | -------------------------------------- | --------- |
-| washpro-web | `033e5099-d3ae-4f40-8774-54aeee909c28` | `main` (WhatsApp legacy permission alias) |
+| washpro-web | `7a35057d-84e5-4c3d-952c-a14720569909` | `fix(anpr)` |
 | car-wash    | `bbd85eff-9c9a-478f-b0aa-307a1b4f6f14` | `main` (WhatsApp legacy permission alias) |
 
 ## Production URL
@@ -111,7 +111,7 @@ All packages: ✅ 0 errors
 
 38. **Staff-only screenshot deterrents & forensic watermark** (deployed 2026-12-27 as `417a5c71-f7e9-4754-958c-75b061906b30`; **reverted & redeployed 2026-12-27**, Web `washpro-web` `86ce0564-7c6b-4fc5-b81d-d231942dab81`): Removed `staff-screen-guard.tsx`, `staff-screen-guard.test.tsx`, its `App.tsx` mount, and its CSS rules from `apps/web/src/styles.css`. No API or database changes.
 
-39. **Custom 12-slot Indian plate ONNX fallback model** (deployed 2026-12-27, Web `washpro-web` `ecef9a6d-2dfe-4698-b1a6-2097e8bf471d`): Replaced generic English PaddleOCR (`en_PP-OCRv4_rec_infer.onnx`, 7.6 MB) with the Colab-trained MIT-licensed `fast-plate-ocr` CCT-S 12-slot Indian plate model (`apps/web/anpr-models/indian_plate_cct_s.onnx`, 7.38 MB, SHA-256 `0dab4e773fe22ec4152db9c47c078be133233990248b5ea5b8fa2fd49c7c5fe7`). Single-pass grayscale `uint8` `[1, 64, 160, 1]` letterbox (`padding=114`) reads both 1-line car and 2-line bike plates natively without splitting, outputting `[1, 12, 37]` probabilities. Added `apps/web/src/lib/plate-onnx-ocr.ts` with `decodeFastPlateSlots()` and `applyIndianRtoCorrection()` (positional `O↔0`, `I↔1`, `B↔8`, `S↔5`, `Z↔2`, `G↔6` fixes for standard and Bharat series plates). Updated `prepare-anpr-assets.mjs` to copy and SHA-256-verify the local model (and delete any stale `en_PP-OCRv4_rec_infer.onnx`). Local benchmark on 58 real Indian plates from `archive.zip`: **55/58 exact (94.8%), 99.3% char accuracy** vs **20/58 (34.5%)** previously. No API or database changes.
+39. **Custom 12-slot Indian plate ONNX fallback model** (deployed 2026-12-27, Web `washpro-web` `ecef9a6d-2dfe-4698-b1a6-2097e8bf471d`; **offline pre-warm/CacheStorage enhancement deployed 2026-12-27**, Web `washpro-web` `7a35057d-84e5-4c3d-952c-a14720569909`): Replaced generic English PaddleOCR (`en_PP-OCRv4_rec_infer.onnx`, 7.6 MB) with the Colab-trained MIT-licensed `fast-plate-ocr` CCT-S 12-slot Indian plate model (`apps/web/anpr-models/indian_plate_cct_s.onnx`, 7.38 MB, SHA-256 `0dab4e773fe22ec4152db9c47c078be133233990248b5ea5b8fa2fd49c7c5fe7`). Single-pass grayscale `uint8` `[1, 64, 160, 1]` letterbox (`padding=114`) reads both 1-line car and 2-line bike plates natively without splitting, outputting `[1, 12, 37]` probabilities. Added `apps/web/src/lib/plate-onnx-ocr.ts` with `decodeFastPlateSlots()` and `applyIndianRtoCorrection()`. Enhanced with background `prewarmOnnxOcr()` when `PlateScannerDialog` opens, persistent `CacheStorage` (`washpro-anpr-v1`), `30 s` cold-load timeout, `navigator.onLine === false` cloud short-circuit, and explicit `"Offline model not loaded yet"` status copy when Airplane Mode is enabled before caching. Local benchmark on 58 real Indian plates from `archive.zip`: **55/58 exact (94.8%), 99.3% char accuracy** vs **20/58 (34.5%)** previously. No API or database changes.
 
 ## Known issues
 

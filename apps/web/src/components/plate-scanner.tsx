@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { normalizeRegistration } from "@washpro/domain";
 import { confidenceBand, type PlateCandidate } from "../lib/plate-normalise";
+import { isOnnxOcrReady, prewarmOnnxOcr } from "../lib/plate-onnx-ocr";
 import {
   cropPlateCanvas,
   DEFAULT_BIKE_CROP,
@@ -17,7 +18,11 @@ import {
   downscaleToCanvas,
   type CropBox,
 } from "../lib/plate-preprocess";
-import { readNumberPlate, type PlateReadOutcome } from "../lib/plate-reader";
+import {
+  readNumberPlate,
+  type PlateFallbackError,
+  type PlateReadOutcome,
+} from "../lib/plate-reader";
 import { useToast } from "./toast";
 import { Button, Dialog } from "./ui";
 
@@ -57,6 +62,12 @@ export function PlateScannerDialog({
     "workers_ai" | "on_device" | null
   >(null);
   const [fallbackUsed, setFallbackUsed] = useState(false);
+  const [fallbackError, setFallbackError] = useState<PlateFallbackError | null>(
+    null,
+  );
+  const [offlineModelState, setOfflineModelState] = useState<
+    "idle" | "loading" | "ready" | "unavailable"
+  >(() => (isOnnxOcrReady() ? "ready" : "idle"));
   const [plateInput, setPlateInput] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
 
@@ -81,6 +92,7 @@ export function PlateScannerDialog({
     setCandidates([]);
     setReadSource(null);
     setFallbackUsed(false);
+    setFallbackError(null);
     setPlateInput("");
     setInputError(null);
   }, [stopCamera]);
@@ -126,12 +138,24 @@ export function PlateScannerDialog({
       resetAll();
       return;
     }
+    let cancelled = false;
     void startCamera();
+    if (!isOnnxOcrReady()) {
+      setOfflineModelState("loading");
+      void prewarmOnnxOcr().then((ok) => {
+        if (!cancelled) {
+          setOfflineModelState(ok ? "ready" : "unavailable");
+        }
+      });
+    } else {
+      setOfflineModelState("ready");
+    }
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") stopCamera();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      cancelled = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       stopCamera();
     };
@@ -181,6 +205,7 @@ export function PlateScannerDialog({
     cropCanvasRef.current = cropped;
     setCropPreviewUrl(cropped.toDataURL("image/jpeg", 0.9));
     setStage("reading");
+    setFallbackError(null);
     setInputError(null);
 
     try {
@@ -188,6 +213,7 @@ export function PlateScannerDialog({
       setCandidates(outcome.candidates);
       setReadSource(outcome.source);
       setFallbackUsed(outcome.fallbackUsed);
+      setFallbackError(outcome.fallbackError ?? null);
       const best = outcome.candidates[0];
       if (best !== undefined && best.confidence >= 45) {
         setPlateInput(best.display);
@@ -199,6 +225,11 @@ export function PlateScannerDialog({
       setCandidates([]);
       setReadSource("on_device");
       setFallbackUsed(true);
+      setFallbackError(
+        typeof navigator !== "undefined" && navigator.onLine === false
+          ? "offline_model_not_ready"
+          : "ocr_failed",
+      );
       setPlateInput("");
       setStage("confirm");
     }
@@ -212,6 +243,7 @@ export function PlateScannerDialog({
     setCandidates([]);
     setReadSource(null);
     setFallbackUsed(false);
+    setFallbackError(null);
     setPlateInput("");
     setInputError(null);
     setStage("camera");
@@ -223,6 +255,7 @@ export function PlateScannerDialog({
     setCandidates([]);
     setReadSource(null);
     setFallbackUsed(false);
+    setFallbackError(null);
     setInputError(null);
     setStage("confirm");
   }
@@ -283,6 +316,22 @@ export function PlateScannerDialog({
                 {camError}
               </div>
             )}
+            {offlineModelState === "loading" ? (
+              <p className="plate-scanner__offline-hint" role="status">
+                Preparing offline plate OCR…
+              </p>
+            ) : offlineModelState === "ready" ? (
+              <p className="plate-scanner__offline-hint" role="status">
+                Offline plate OCR ready
+              </p>
+            ) : offlineModelState === "unavailable" &&
+              typeof navigator !== "undefined" &&
+              navigator.onLine === false ? (
+              <p className="plate-scanner__offline-hint" role="status">
+                Offline plate OCR not cached yet — open Scan plate once while
+                online.
+              </p>
+            ) : null}
             <div className="plate-scanner__actions">
               <Button
                 disabled={camBusy || camError !== null}
@@ -455,12 +504,16 @@ export function PlateScannerDialog({
                       : "On-device OCR"}
                   {bestCandidate !== undefined
                     ? ` · ${bestCandidate.confidence}% confidence`
-                    : " · No confident read"}
+                    : fallbackError === "offline_model_not_ready"
+                      ? " · Offline model not loaded yet"
+                      : " · No confident read"}
                   {bestBand === "high"
                     ? " — verify before using."
                     : bestBand === "medium"
                       ? " — check every character."
-                      : " — type the plate manually."}
+                      : fallbackError === "offline_model_not_ready"
+                        ? " — open Scan plate once while online, or type the plate manually."
+                        : " — type the plate manually."}
                 </span>
               </div>
             ) : null}

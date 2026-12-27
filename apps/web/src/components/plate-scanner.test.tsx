@@ -8,6 +8,11 @@ vi.mock("./toast", () => ({
   useToast: () => ({ error: vi.fn(), success: vi.fn() }),
 }));
 
+vi.mock("../lib/plate-onnx-ocr", () => ({
+  isOnnxOcrReady: () => false,
+  prewarmOnnxOcr: () => Promise.resolve(false),
+}));
+
 afterEach(() => {
   cleanup();
 });
@@ -68,5 +73,65 @@ describe("PlateScannerDialog", () => {
       <PlateScannerDialog onClose={vi.fn()} onConfirm={vi.fn()} open={false} />,
     );
     await waitFor(() => expect(stop).toHaveBeenCalled());
+  });
+
+  it("explains when the offline OCR model is not cached yet", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: undefined,
+    });
+    const originalCreateBitmap = globalThis.createImageBitmap;
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+
+    Object.defineProperty(globalThis, "createImageBitmap", {
+      configurable: true,
+      value: vi.fn().mockResolvedValue({
+        close: vi.fn(),
+        height: 300,
+        width: 400,
+      }),
+    });
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue({
+      drawImage: vi.fn(),
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toDataURL = vi
+      .fn()
+      .mockReturnValue("data:image/jpeg;base64,fake");
+
+    try {
+      const user = userEvent.setup();
+      render(
+        <PlateScannerDialog
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+          open
+          reader={async () => ({
+            candidates: [],
+            fallbackError: "offline_model_not_ready",
+            fallbackUsed: true,
+            source: "on_device",
+          })}
+        />,
+      );
+
+      const input = document.querySelector(
+        'input[type="file"]',
+      ) as HTMLInputElement;
+      const file = new File(["fake"], "plate.jpg", { type: "image/jpeg" });
+      await user.upload(input, file);
+      await user.click(await screen.findByRole("button", { name: /read plate/i }));
+
+      expect(
+        await screen.findByText(/Offline model not loaded yet/i),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(globalThis, "createImageBitmap", {
+        configurable: true,
+        value: originalCreateBitmap,
+      });
+      HTMLCanvasElement.prototype.getContext = originalGetContext;
+      HTMLCanvasElement.prototype.toDataURL = originalToDataURL;
+    }
   });
 });

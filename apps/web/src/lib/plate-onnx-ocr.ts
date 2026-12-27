@@ -196,7 +196,50 @@ interface OnnxSessionLike {
   >;
 }
 
+const MODEL_URL = "/anpr/indian_plate_cct_s.onnx";
+const MODEL_CACHE_NAME = "washpro-anpr-v1";
+
 let cachedSessionPromise: Promise<OnnxSessionLike> | null = null;
+let sessionReady = false;
+
+export function isOnnxOcrReady(): boolean {
+  return sessionReady;
+}
+
+async function loadModelSource(): Promise<Uint8Array | string> {
+  if (typeof caches === "undefined") {
+    return MODEL_URL;
+  }
+  try {
+    const cache = await caches.open(MODEL_CACHE_NAME);
+    const cached = await cache.match(MODEL_URL);
+    if (cached !== undefined) {
+      return new Uint8Array(await cached.arrayBuffer());
+    }
+    const response = await fetch(MODEL_URL);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch offline plate model (${response.status}).`);
+    }
+    void cache.put(MODEL_URL, response.clone()).catch(() => undefined);
+    // Clean up any older washpro-anpr-* caches in the background.
+    void caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter(
+              (key) =>
+                key.startsWith("washpro-anpr-") && key !== MODEL_CACHE_NAME,
+            )
+            .map((key) => caches.delete(key)),
+        ),
+      )
+      .catch(() => undefined);
+    return new Uint8Array(await response.arrayBuffer());
+  } catch {
+    return MODEL_URL;
+  }
+}
 
 async function getOnnxSession(): Promise<OnnxSessionLike> {
   if (cachedSessionPromise !== null) return cachedSessionPromise;
@@ -205,21 +248,37 @@ async function getOnnxSession(): Promise<OnnxSessionLike> {
     ort.env.wasm.wasmPaths = "/anpr/";
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.proxy = false;
-    const session = await ort.InferenceSession.create(
-      "/anpr/indian_plate_cct_s.onnx",
-      { executionProviders: ["wasm"] },
-    );
+    const modelSource = await loadModelSource();
+    const session =
+      typeof modelSource === "string"
+        ? await ort.InferenceSession.create(modelSource, {
+            executionProviders: ["wasm"],
+          })
+        : await ort.InferenceSession.create(modelSource, {
+            executionProviders: ["wasm"],
+          });
+    sessionReady = true;
     return session as unknown as OnnxSessionLike;
   })().catch((error: unknown) => {
     cachedSessionPromise = null;
+    sessionReady = false;
     throw error;
   });
   return cachedSessionPromise;
 }
 
+export async function prewarmOnnxOcr(): Promise<boolean> {
+  try {
+    await getOnnxSession();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function readPlateWithOnnx(
   cropCanvas: HTMLCanvasElement,
-  timeoutMs = 12_000,
+  timeoutMs = 30_000,
 ): Promise<readonly PlateCandidate[]> {
   let timerId: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {

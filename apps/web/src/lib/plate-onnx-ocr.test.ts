@@ -5,6 +5,7 @@ import {
   decodeFastPlateSlots,
   INDIAN_PLATE_ALPHABET,
   INDIAN_PLATE_SLOTS,
+  isOnnxOcrReady,
 } from "./plate-onnx-ocr";
 
 function makeSoftmaxSlots(text: string, confidence = 0.95): Float32Array {
@@ -74,5 +75,9 @@ describe("applyIndianRtoCorrection", () => {
     expect(applyIndianRtoCorrection("22BH1234AA")).toBeNull();
     expect(applyIndianRtoCorrection("KL41M93")).toBeNull();
     expect(applyIndianRtoCorrection("123456789")).toBeNull();
+  });
+
+  it("reports on-device ONNX session as not ready before loading", () => {
+    expect(isOnnxOcrReady()).toBe(false);
   });
 });

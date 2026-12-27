@@ -72,5 +72,29 @@ describe("readNumberPlate (hybrid)", () => {
     expect(outcome.candidates).toEqual([]);
     expect(outcome.fallbackUsed).toBe(true);
     expect(outcome.source).toBe("on_device");
+    expect(outcome.fallbackError).toBe("ocr_failed");
+  });
+
+  it("reports offline_model_not_ready when on-device OCR fails offline", async () => {
+    const originalOnLine = navigator.onLine;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+    try {
+      const outcome = await readNumberPlate(fakeCanvas(), {
+        cloudReader: vi.fn().mockRejectedValue(new Error("offline")),
+        onDeviceReader: vi.fn().mockRejectedValue(new Error("fetch failed")),
+      });
+      expect(outcome.candidates).toEqual([]);
+      expect(outcome.fallbackUsed).toBe(true);
+      expect(outcome.source).toBe("on_device");
+      expect(outcome.fallbackError).toBe("offline_model_not_ready");
+    } finally {
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: originalOnLine,
+      });
+    }
   });
 });

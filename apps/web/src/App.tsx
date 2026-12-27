@@ -11,7 +11,6 @@ import { useAuth } from "./auth";
 import { AppShell } from "./components/app-shell";
 import { ErrorPage } from "./components/error-page";
 import { StaffLocationGate } from "./components/staff-location-gate";
-import { StaffScreenGuard } from "./components/staff-screen-guard";
 import { ErrorState, SkeletonRows } from "./components/ui";
 
 export class RouteErrorBoundary extends Component<
@@ -78,12 +77,8 @@ function Protected() {
   if (loading) return <LoadingPage />;
   if (user === null)
     return <Navigate replace state={{ from: location.pathname }} to="/login" />;
-  return (
-    <>
-      <StaffScreenGuard />
-      {requiresLoginLocation === true ? <StaffLocationGate /> : <Outlet />}
-    </>
-  );
+  if (requiresLoginLocation === true) return <StaffLocationGate />;
+  return <Outlet />;
 }
 function AdminOnly() {
   const { user } = useAuth();

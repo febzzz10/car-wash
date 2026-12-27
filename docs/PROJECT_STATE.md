@@ -6,7 +6,7 @@ _Last updated: 2026-12-27_
 
 | Worker      | Version ID                             | Commit    |
 | ----------- | -------------------------------------- | --------- |
-| washpro-web | `417a5c71-f7e9-4754-958c-75b061906b30` | `feat(web)` |
+| washpro-web | `86ce0564-7c6b-4fc5-b81d-d231942dab81` | `revert(web)` |
 | car-wash    | `9e1b87df-4209-474e-a161-01d8207a745d` | `fix(anpr)` |
 
 ## Production URL
@@ -107,7 +107,7 @@ All packages: ✅ 0 errors
 
 37. **Hybrid ANPR scan-failure fixes** (deployed 2026-12-27, API `car-wash` `9e1b87df-4209-474e-a161-01d8207a745d`, Web `washpro-web` `683c2b6f-018e-438e-8271-90c67da78d38`): Fixed five root causes behind `"On-device OCR (fallback) · No confident read — type the plate manually."`: (a) `apps/api/src/services/anpr.ts` now parses auto-parsed JSON objects on `output.response` and OpenAI-style `choices[0].message.content` (previously only accepted string `response`/`text`, discarding valid `@cf/meta/llama-4-scout-17b-16e-instruct` reads); (b) replaced deprecated `@cf/google/gemma-3-12b-it` (`AiError 5028`) with verified `@cf/mistralai/mistral-small-3.1-24b-instruct`; (c) updated `PlateScannerDialog` + `styles.css` so `.plate-scanner__crop-stage` matches the natural frame aspect ratio (removed `aspect-ratio: 4 / 3` + `object-fit: cover` crop mismatch) and added a `Horizontal position` slider; (d) added the 96th trailing space token (`use_space_char=True`) to `PADDLE_EN_DICT` and switched `buildPaddleRecTensor` to OpenCV BGR channel order for `en_PP-OCRv4_rec_infer.onnx`; (e) raised `cloudTimeoutMs` default to `15_000` ms and added `! Cache-Control` overrides under `/assets/*` and `/anpr/*` in `apps/web/public/_headers`.
 
-38. **Staff-only screenshot deterrents & forensic watermark** (deployed 2026-12-27, Web `washpro-web` `417a5c71-f7e9-4754-958c-75b061906b30`): Mounted `<StaffScreenGuard />` inside `Protected()` in `apps/web/src/App.tsx` (active only when `user.role === "STAFF"`; `ADMIN` and unauthenticated views remain completely unaffected). Adds subtle tiled watermark (`<fullName> (<username>) · <timestamp>` refreshed every 60 s, zero inline styles for CSP `style-src 'self'`), full-page `@media print` block, privacy shield on `visibilitychange` (`hidden`) / `beforeprint` / screenshot shortcuts, and blocks `PrintScreen`, `Ctrl/Cmd+P`, `Ctrl/Cmd+S`, `Ctrl/Cmd+Shift+S`, `Cmd+Shift+3/4/5`, plus non-editable `contextmenu`, `dragstart`, `copy`, and `cut` while keeping form inputs/selects/camera usable. Note: web browsers cannot block OS hardware screenshots.
+38. **Staff-only screenshot deterrents & forensic watermark** (deployed 2026-12-27 as `417a5c71-f7e9-4754-958c-75b061906b30`; **reverted & redeployed 2026-12-27**, Web `washpro-web` `86ce0564-7c6b-4fc5-b81d-d231942dab81`): Removed `staff-screen-guard.tsx`, `staff-screen-guard.test.tsx`, its `App.tsx` mount, and its CSS rules from `apps/web/src/styles.css`. No API or database changes.
 
 ## Known issues
 

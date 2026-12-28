@@ -6,6 +6,7 @@ import { validateCurrencyCode } from "@washpro/domain";
 import { ApiError } from "../http/errors";
 import { requireAdmin, requirePermission } from "../middleware/auth";
 import { auditStatement } from "../services/audit";
+import { getR2StorageSummary } from "../services/r2-storage";
 import type { AppBindings } from "../types";
 
 const settingGroups = {
@@ -123,6 +124,18 @@ settingRoutes.get("/", requirePermission("settings.manage"), async (c) => {
     success: true,
   });
 });
+
+settingRoutes.get(
+  "/storage",
+  requirePermission("settings.manage"),
+  async (c) => {
+    const auth = c.get("auth");
+    return c.json({
+      data: await getR2StorageSummary(c.env, auth.organizationId),
+      success: true,
+    });
+  },
+);
 
 for (const group of Object.keys(
   settingGroups,

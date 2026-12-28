@@ -8,6 +8,7 @@ import type {
   InvoiceEmailInput,
   SendInvoiceEmailInput,
 } from "./gmail";
+import { resolveInvoicePdfBytes } from "./invoice-pdf";
 import { checkRateLimit } from "./rate-limit";
 
 export interface InvoiceEmailDeps {
@@ -30,6 +31,7 @@ export type SendInvoiceEmailResult =
     };
 
 interface InvoiceEmailRow {
+  readonly business_logo_asset_id: string | null;
   readonly business_name_snapshot: string;
   readonly currency_code: string;
   readonly customer_email_snapshot: string | null;
@@ -42,11 +44,6 @@ interface InvoiceEmailRow {
   readonly pdf_asset_id: string | null;
   readonly total_minor: number;
   readonly vehicle_registration_snapshot: string;
-}
-
-interface InvoicePdfAssetRow {
-  readonly mime_type: string;
-  readonly object_key: string;
 }
 
 interface IdempotencyClaimRow {
@@ -95,7 +92,8 @@ export async function sendInvoiceEmailForInvoice(
     return { idempotentReplay: true, invoiceId: replayId };
   }
   const invoice = await env.DB.prepare(
-    `SELECT i.id, i.invoice_number, i.business_name_snapshot,
+    `SELECT i.id, i.invoice_number, i.business_logo_asset_id,
+      i.business_name_snapshot,
       i.customer_name_snapshot, i.customer_email_snapshot,
       i.vehicle_registration_snapshot, i.payment_status_snapshot,
       i.total_minor, i.currency_code, i.invoice_snapshot_json,
@@ -121,21 +119,12 @@ export async function sendInvoiceEmailForInvoice(
       "VALIDATION_ERROR",
       "The customer email address is invalid.",
     );
-  const asset = await env.DB.prepare(
-    "SELECT object_key, mime_type FROM file_assets WHERE id = ? AND organization_id = ? AND upload_status = 'READY' AND asset_type = 'INVOICE_PDF'",
-  )
-    .bind(invoice.pdf_asset_id, auth.organizationId)
-    .first<InvoicePdfAssetRow>();
-  if (asset === null)
-    throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
-  const object = await env.INVOICES.get(asset.object_key);
-  if (object === null)
-    throw new ApiError(
-      503,
-      "INVOICE_GENERATION_FAILED",
-      "The invoice file is temporarily unavailable.",
-    );
-  const pdfBytes = new Uint8Array(await object.arrayBuffer());
+  const pdfBytes = await resolveInvoicePdfBytes(env, {
+    businessLogoAssetId: invoice.business_logo_asset_id,
+    invoiceSnapshotJson: invoice.invoice_snapshot_json,
+    organizationId: auth.organizationId,
+    pdfAssetId: invoice.pdf_asset_id,
+  });
   let snapshot: { readonly items?: readonly { readonly name?: string }[] };
   try {
     snapshot = JSON.parse(invoice.invoice_snapshot_json) as typeof snapshot;

@@ -1,5 +1,18 @@
 # DECISIONS.md — WashPro Architectural Decisions
 
+## 2026-12-28: R2 storage quota auto-cleanup (9.0 GB → 4.5 GB) with lossless invoice PDF regeneration
+
+**Decision**: Enforce an account-wide Cloudflare R2 storage budget across both `washpro-uploads-dev` (`UPLOADS`) and `washpro-invoices-dev` (`INVOICES`) using decimal GB (`1 GB = 1,000,000,000` bytes) to match Cloudflare's 10.0 GB free-tier billing. When combined active usage (`READY` + `PENDING` rows in `file_assets`) reaches **9.0 GB**, prune the oldest eligible vehicle photos and invoice PDFs chronologically (`created_at ASC, id ASC`) until usage drops to **4.5 GB**. Pruned invoice PDFs regenerate on demand from D1's immutable `invoice_snapshot_json` without writing back to R2.
+
+**Rationale**: Keeps WashPro strictly within Cloudflare's free plan without R2 `list()` charges (usage is summed from D1's `file_assets.size_bytes` via the covering index `ix_file_assets_storage_usage`) and without sacrificing financial history. A 7-day minimum age protects recent uploads, active wash jobs (`DRAFT`, `WAITING`, `IN_PROGRESS`, `PAUSED`) protect in-flight evidence, and `BUSINESS_LOGO` / `EXPENSE_RECEIPT` assets are never auto-deleted.
+
+**Impact**:
+- Additive migration `apps/api/migrations/0023_file_assets_storage_index.sql` (registered in `migration-safety.mjs`)
+- New `apps/api/src/services/r2-storage.ts` wired into daily cron (`maintenance.ts`) and KV-throttled post-upload / post-invoice `waitUntil` checks (`uploads.ts`, `invoices.ts`)
+- `resolveInvoicePdfBytes()` in `apps/api/src/services/invoice-pdf.ts` transparently serves `READY` PDFs from R2 and regenerates `DELETED` PDFs in memory for both `GET /api/v1/invoices/:id/pdf` and `sendInvoiceEmailForInvoice()`
+- Admin-only `GET /api/v1/settings/storage` endpoint and read-only R2 Storage Usage card in `Settings → Security`
+- Summary audit logs: `R2_STORAGE_QUOTA_PRUNED` (`INFO`) and throttled `R2_STORAGE_QUOTA_WARNING` (`WARNING`)
+
 ## 2026-08-02: Hybrid admin/staff authentication mode for production
 
 **Decision**: Add a `hybrid_admin_staff` production auth mode so staff accounts (PBKDF2-hashed in D1) can sign in alongside the static administrator. The static-admin identifier (`ADMIN_LOGIN_EMAIL`) is reserved: login attempts with that identifier always use the static admin credentials and can never be shadowed by a database user. `wrangler.jsonc` now defaults `AUTH_MODE` to `hybrid_admin_staff`.

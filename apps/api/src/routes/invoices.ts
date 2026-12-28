@@ -26,9 +26,11 @@ import {
 import { buildWhatsAppMessage, buildWhatsAppUrl } from "../services/whatsapp";
 import {
   buildInvoicePdf,
+  resolveInvoicePdfBytes,
   type InvoiceLogo,
   type InvoicePdfSnapshot,
 } from "../services/invoice-pdf";
+import { scheduleR2StorageCheck } from "../services/r2-storage";
 import { loadSettings, stringSetting } from "../services/settings";
 import type { AppBindings } from "../types";
 
@@ -109,12 +111,6 @@ interface JobItemRow {
   readonly tax_minor: number;
   readonly tax_rate_basis_points: number | null;
   readonly unit_price_minor: number;
-}
-
-interface InvoiceAssetRow {
-  readonly invoice_number: string;
-  readonly mime_type: string;
-  readonly object_key: string;
 }
 
 interface WhatsAppInvoiceRow {
@@ -560,6 +556,7 @@ invoiceJobRoutes.post(
         }),
       ];
       await c.env.DB.batch(statements);
+      scheduleR2StorageCheck(c, "INVOICE_TRIGGER");
     } catch (error) {
       await c.env.INVOICES.delete(objectKey).catch(() => undefined);
       if (error instanceof ApiError) throw error;
@@ -925,6 +922,7 @@ invoiceRoutes.post(
           severity: "CRITICAL",
         }),
       ]);
+      scheduleR2StorageCheck(c, "INVOICE_TRIGGER");
     } catch (error) {
       await c.env.INVOICES.delete(objectKey).catch(() => undefined);
       if (error instanceof ApiError) throw error;
@@ -1022,26 +1020,32 @@ invoiceRoutes.get(
   requirePermission("invoices.generate"),
   async (c) => {
     const auth = c.get("auth");
-    const asset = await c.env.DB.prepare(
-      "SELECT i.invoice_number, fa.object_key, fa.mime_type FROM invoices i INNER JOIN file_assets fa ON fa.id = i.pdf_asset_id WHERE i.id = ? AND i.organization_id = ? AND i.branch_id = ? AND fa.upload_status = 'READY'",
+    const invoice = await c.env.DB.prepare(
+      `SELECT invoice_number, pdf_asset_id, business_logo_asset_id, invoice_snapshot_json
+       FROM invoices
+       WHERE id = ? AND organization_id = ? AND branch_id = ?`,
     )
       .bind(c.req.param("id"), auth.organizationId, auth.branchId)
-      .first<InvoiceAssetRow>();
-    if (asset === null)
+      .first<{
+        readonly business_logo_asset_id: string | null;
+        readonly invoice_number: string;
+        readonly invoice_snapshot_json: string;
+        readonly pdf_asset_id: string | null;
+      }>();
+    if (invoice === null)
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
-    const object = await c.env.INVOICES.get(asset.object_key);
-    if (object === null)
-      throw new ApiError(
-        503,
-        "INVOICE_GENERATION_FAILED",
-        "The invoice file is temporarily unavailable.",
-      );
+    const pdfBytes = await resolveInvoicePdfBytes(c.env, {
+      businessLogoAssetId: invoice.business_logo_asset_id,
+      invoiceSnapshotJson: invoice.invoice_snapshot_json,
+      organizationId: auth.organizationId,
+      pdfAssetId: invoice.pdf_asset_id,
+    });
     c.header(
       "content-disposition",
-      `attachment; filename="${asset.invoice_number}.pdf"`,
+      `attachment; filename="${invoice.invoice_number}.pdf"`,
     );
     c.header("content-type", "application/pdf");
-    return c.body(await object.arrayBuffer());
+    return c.body(pdfBytes.slice().buffer);
   },
 );
 

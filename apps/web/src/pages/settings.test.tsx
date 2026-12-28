@@ -200,3 +200,116 @@ describe("SettingsPage — wash_card", () => {
     expect(screen.getByRole("button", { name: /save wash card/i })).toBeInTheDocument();
   });
 });
+
+describe("SettingsPage — security R2 storage usage", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders R2 storage usage summary, policy thresholds, and breakdown under Security", async () => {
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path === "/settings") {
+        return Promise.resolve(settingsPayload(baseRows));
+      }
+      if (path === "/settings/storage") {
+        return Promise.resolve({
+          accountTotalBytes: 6_200_000_000,
+          breakdown: {
+            businessLogos: { bytes: 500_000, count: 2 },
+            expenseReceipts: { bytes: 199_500_000, count: 14 },
+            invoicePdfs: { bytes: 1_500_000_000, count: 420 },
+            other: { bytes: 0, count: 0 },
+            vehiclePhotos: { bytes: 4_500_000_000, count: 1200 },
+          },
+          freeTierBytes: 10_000_000_000,
+          minProtectedAgeDays: 7,
+          organizationTotalBytes: 6_200_000_000,
+          targetBytes: 4_500_000_000,
+          triggerBytes: 9_000_000_000,
+          usagePercent: 62,
+        });
+      }
+      return Promise.resolve({ success: true });
+    });
+
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /security/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /security/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("R2 Storage Usage")).toBeInTheDocument();
+      expect(screen.getByText(/6\.2 GB \/ 10\.0 GB \(62\.0%\)/)).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("progressbar", { name: "R2 storage usage" })).toHaveAttribute(
+      "aria-valuenow",
+      "62",
+    );
+    expect(
+      screen.getByText(/triggers at 9\.0 GB and deletes the oldest vehicle photos and invoice PDFs \(older than 7 days\) down to 4\.5 GB/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Vehicle photos")).toBeInTheDocument();
+    expect(screen.getByText("1200")).toBeInTheDocument();
+    expect(screen.getByText("Invoice PDFs")).toBeInTheDocument();
+    expect(screen.getByText("420")).toBeInTheDocument();
+    expect(screen.getByText("Business logos")).toBeInTheDocument();
+    expect(screen.getByText("Expense receipts")).toBeInTheDocument();
+  });
+
+  it("shows an error state and retries when /settings/storage fails", async () => {
+    let storageAttempts = 0;
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path === "/settings") {
+        return Promise.resolve(settingsPayload(baseRows));
+      }
+      if (path === "/settings/storage") {
+        storageAttempts += 1;
+        if (storageAttempts === 1) {
+          return Promise.reject(new Error("Storage summary unavailable."));
+        }
+        return Promise.resolve({
+          accountTotalBytes: 1_000_000_000,
+          breakdown: {
+            businessLogos: { bytes: 0, count: 0 },
+            expenseReceipts: { bytes: 0, count: 0 },
+            invoicePdfs: { bytes: 400_000_000, count: 20 },
+            other: { bytes: 0, count: 0 },
+            vehiclePhotos: { bytes: 600_000_000, count: 50 },
+          },
+          freeTierBytes: 10_000_000_000,
+          minProtectedAgeDays: 7,
+          organizationTotalBytes: 1_000_000_000,
+          targetBytes: 4_500_000_000,
+          triggerBytes: 9_000_000_000,
+          usagePercent: 10,
+        });
+      }
+      return Promise.resolve({ success: true });
+    });
+
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /security/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /security/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Storage summary unavailable.")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/1\.0 GB \/ 10\.0 GB \(10\.0%\)/)).toBeInTheDocument();
+    });
+    expect(storageAttempts).toBe(2);
+  });
+});

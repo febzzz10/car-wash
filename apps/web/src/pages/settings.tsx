@@ -12,7 +12,7 @@ import {
 import { useToast } from "../components/toast";
 import { useApiData } from "../hooks/use-api-data";
 import { api, jsonBody } from "../lib/api";
-import { formatCurrencyCode, titleCase } from "../lib/format";
+import { formatCurrencyCode, formatDecimalBytes, titleCase } from "../lib/format";
 
 function isValidCurrency(code: string): string | null {
   const result = validateCurrencyCode(code);
@@ -28,6 +28,26 @@ interface SettingsPayload {
   readonly branch: Record<string, unknown>;
   readonly organization: Record<string, unknown>;
   readonly settings: readonly SettingRow[];
+}
+interface StorageCategorySummary {
+  readonly bytes: number;
+  readonly count: number;
+}
+interface StorageSummaryPayload {
+  readonly accountTotalBytes: number;
+  readonly breakdown: {
+    readonly businessLogos: StorageCategorySummary;
+    readonly expenseReceipts: StorageCategorySummary;
+    readonly invoicePdfs: StorageCategorySummary;
+    readonly other: StorageCategorySummary;
+    readonly vehiclePhotos: StorageCategorySummary;
+  };
+  readonly freeTierBytes: number;
+  readonly minProtectedAgeDays: number;
+  readonly organizationTotalBytes: number;
+  readonly targetBytes: number;
+  readonly triggerBytes: number;
+  readonly usagePercent: number;
 }
 const groups = {
   business: [
@@ -120,6 +140,10 @@ export default function SettingsPage() {
       readonly is_active: number;
     }[];
   }>("/services", group === "wash_card");
+  const storageState = useApiData<StorageSummaryPayload>(
+    "/settings/storage",
+    group === "security",
+  );
   const toast = useToast();
   const [currencyError, setCurrencyError] = useState<string | null>(null);
   const [currencyInput, setCurrencyInput] = useState<string>("");
@@ -368,6 +392,133 @@ export default function SettingsPage() {
             </form>
           )}
         </Card>
+        {group === "security" ? (
+          <Card className="storage-usage-card">
+            <div className="storage-usage-header">
+              <div>
+                <p className="eyebrow">Cloudflare R2 Free Tier</p>
+                <h2>R2 Storage Usage</h2>
+              </div>
+              {storageState.data !== null ? (
+                <strong className="numeric-value">
+                  {formatDecimalBytes(storageState.data.accountTotalBytes)} /{" "}
+                  {formatDecimalBytes(storageState.data.freeTierBytes)} (
+                  {storageState.data.usagePercent.toFixed(1)}%)
+                </strong>
+              ) : null}
+            </div>
+            {storageState.loading ? (
+              <SkeletonRows count={3} />
+            ) : storageState.error !== null ? (
+              <ErrorState
+                message={storageState.error}
+                onRetry={storageState.reload}
+              />
+            ) : storageState.data !== null ? (
+              <>
+                <div
+                  aria-label="R2 storage usage"
+                  aria-valuemax={100}
+                  aria-valuemin={0}
+                  aria-valuenow={storageState.data.usagePercent}
+                  className="storage-progress-track"
+                  role="progressbar"
+                >
+                  <div
+                    className={`storage-progress-fill${
+                      storageState.data.accountTotalBytes >=
+                      storageState.data.triggerBytes
+                        ? " storage-progress-fill--warning"
+                        : ""
+                    }`}
+                    style={{
+                      width: `${Math.min(100, Math.max(0, storageState.data.usagePercent))}%`,
+                    }}
+                  />
+                </div>
+                <p className="muted">
+                  Auto-cleanup triggers at{" "}
+                  {formatDecimalBytes(storageState.data.triggerBytes)} and
+                  deletes the oldest vehicle photos and invoice PDFs (older than{" "}
+                  {storageState.data.minProtectedAgeDays} days) down to{" "}
+                  {formatDecimalBytes(storageState.data.targetBytes)}. Recent
+                  files, active wash jobs, business logos, and expense receipts
+                  are protected; pruned invoice PDFs re-render on demand.
+                </p>
+                <div className="table-wrap">
+                  <table className="storage-breakdown-table">
+                    <thead>
+                      <tr>
+                        <th>Category</th>
+                        <th>Files</th>
+                        <th>Size</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Vehicle photos</td>
+                        <td className="numeric-value">
+                          {storageState.data.breakdown.vehiclePhotos.count}
+                        </td>
+                        <td className="numeric-value">
+                          {formatDecimalBytes(
+                            storageState.data.breakdown.vehiclePhotos.bytes,
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>Invoice PDFs</td>
+                        <td className="numeric-value">
+                          {storageState.data.breakdown.invoicePdfs.count}
+                        </td>
+                        <td className="numeric-value">
+                          {formatDecimalBytes(
+                            storageState.data.breakdown.invoicePdfs.bytes,
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>Business logos</td>
+                        <td className="numeric-value">
+                          {storageState.data.breakdown.businessLogos.count}
+                        </td>
+                        <td className="numeric-value">
+                          {formatDecimalBytes(
+                            storageState.data.breakdown.businessLogos.bytes,
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>Expense receipts</td>
+                        <td className="numeric-value">
+                          {storageState.data.breakdown.expenseReceipts.count}
+                        </td>
+                        <td className="numeric-value">
+                          {formatDecimalBytes(
+                            storageState.data.breakdown.expenseReceipts.bytes,
+                          )}
+                        </td>
+                      </tr>
+                      {storageState.data.breakdown.other.count > 0 ? (
+                        <tr>
+                          <td>Other files</td>
+                          <td className="numeric-value">
+                            {storageState.data.breakdown.other.count}
+                          </td>
+                          <td className="numeric-value">
+                            {formatDecimalBytes(
+                              storageState.data.breakdown.other.bytes,
+                            )}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : null}
+          </Card>
+        ) : null}
       </div>
     </>
   );

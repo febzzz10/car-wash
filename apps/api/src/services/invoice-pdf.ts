@@ -7,6 +7,8 @@ import {
   type PDFPage,
 } from "pdf-lib";
 
+import { ApiError } from "../http/errors";
+
 export interface InvoicePdfItem {
   readonly name: string;
   readonly quantity: number;
@@ -948,4 +950,92 @@ export async function buildInvoicePdf(
   document.setCreator("WashPro");
   document.setSubject(`Car wash invoice ${snapshot.invoiceNumber}`);
   return document.save({ addDefaultPage: false, useObjectStreams: false });
+}
+
+export interface ResolveInvoicePdfInput {
+  readonly businessLogoAssetId: string | null;
+  readonly invoiceSnapshotJson: string;
+  readonly organizationId: string;
+  readonly pdfAssetId: string | null;
+}
+
+function isInvoicePdfSnapshot(value: unknown): value is InvoicePdfSnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate["invoiceNumber"] === "string" &&
+    typeof candidate["businessName"] === "string" &&
+    typeof candidate["customerName"] === "string" &&
+    Array.isArray(candidate["items"])
+  );
+}
+
+export async function resolveInvoicePdfBytes(
+  env: Env,
+  input: ResolveInvoicePdfInput,
+): Promise<Uint8Array> {
+  if (input.pdfAssetId === null) {
+    throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
+  }
+  const asset = await env.DB.prepare(
+    "SELECT object_key, upload_status FROM file_assets WHERE id = ? AND organization_id = ? AND asset_type = 'INVOICE_PDF'",
+  )
+    .bind(input.pdfAssetId, input.organizationId)
+    .first<{ readonly object_key: string; readonly upload_status: string }>();
+  if (asset === null) {
+    throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
+  }
+  if (asset.upload_status === "READY") {
+    const object = await env.INVOICES.get(asset.object_key);
+    if (object === null) {
+      throw new ApiError(
+        503,
+        "INVOICE_GENERATION_FAILED",
+        "The invoice file is temporarily unavailable.",
+      );
+    }
+    return new Uint8Array(await object.arrayBuffer());
+  }
+  if (asset.upload_status === "DELETED") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input.invoiceSnapshotJson);
+    } catch {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
+    }
+    if (!isInvoicePdfSnapshot(parsed)) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
+    }
+    let logo: InvoiceLogo | undefined;
+    if (input.businessLogoAssetId !== null) {
+      const logoAsset = await env.DB.prepare(
+        "SELECT object_key, mime_type FROM file_assets WHERE id = ? AND organization_id = ? AND asset_type = 'BUSINESS_LOGO' AND upload_status = 'READY'",
+      )
+        .bind(input.businessLogoAssetId, input.organizationId)
+        .first<{ readonly mime_type: string; readonly object_key: string }>();
+      if (
+        logoAsset !== null &&
+        (logoAsset.mime_type === "image/png" ||
+          logoAsset.mime_type === "image/jpeg")
+      ) {
+        const object = await env.UPLOADS.get(logoAsset.object_key);
+        if (object !== null) {
+          logo = {
+            bytes: new Uint8Array(await object.arrayBuffer()),
+            mimeType: logoAsset.mime_type,
+          };
+        }
+      }
+    }
+    try {
+      return await buildInvoicePdf(parsed, logo);
+    } catch {
+      throw new ApiError(
+        503,
+        "INVOICE_GENERATION_FAILED",
+        "The invoice PDF could not be regenerated.",
+      );
+    }
+  }
+  throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice PDF not found.");
 }

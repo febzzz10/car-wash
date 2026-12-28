@@ -129,6 +129,21 @@ export function formatBytes(value: number | null | undefined): string | null {
   return `${size.toFixed(size >= 100 ? 0 : 1)} ${units[unitIndex]}`;
 }
 
+export function formatDecimalBytes(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return "0 B";
+  }
+  if (value < 1000) return `${Math.round(value)} B`;
+  const units = ["KB", "MB", "GB"];
+  let size = value;
+  let unitIndex = -1;
+  do {
+    size /= 1000;
+    unitIndex += 1;
+  } while (size >= 1000 && unitIndex < units.length - 1);
+  return `${size.toFixed(unitIndex === 2 ? 1 : size >= 100 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
 export function parseDecimalToMinor(value: string): number {
   const clean = value.trim();
   if (clean.length === 0) throw new Error("Enter an amount.");

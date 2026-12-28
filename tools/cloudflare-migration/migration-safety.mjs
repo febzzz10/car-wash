@@ -567,6 +567,16 @@ export const MIGRATION_CHECKS = {
       "ix_sessions_org_created index exists.",
     ),
   ],
+  "0023_file_assets_storage_index.sql": [
+    countCheck(
+      "file-assets-storage-usage-index",
+      count(
+        "SELECT COUNT(*) AS value FROM sqlite_master WHERE type = 'index' AND name = 'ix_file_assets_storage_usage';",
+      ),
+      1,
+      "ix_file_assets_storage_usage index exists.",
+    ),
+  ],
 };
 
 const checkRegistry = MIGRATION_CHECKS;

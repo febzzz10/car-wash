@@ -73,6 +73,7 @@ describe("D1 migrations", () => {
       "ux_coupon_redemption_active",
       "ix_customers_org_phone",
       "ix_expenses_date_category",
+      "ix_file_assets_storage_usage",
       "ix_invoices_number",
       "ix_payments_job",
       "ix_sessions_org_created",

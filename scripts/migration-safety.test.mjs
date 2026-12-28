@@ -36,16 +36,16 @@ function scratchDatabase(label) {
   return createScratchDatabase(join(TEMP_ROOT, `${label}.sqlite`));
 }
 
-test("fresh scratch database applies migrations 0001-0022 and has no legacy types", () => {
+test("fresh scratch database applies migrations 0001-0023 and has no legacy types", () => {
   const database = scratchDatabase("fresh");
   try {
     const recorded = database
       .prepare("SELECT name FROM d1_migrations ORDER BY id")
       .all()
       .map((row) => row.name);
-    assert.equal(recorded.length, 22);
+    assert.equal(recorded.length, 23);
     assert.equal(recorded[0], "0001_foundation.sql");
-    assert.equal(recorded.at(-1), "0022_session_login_location.sql");
+    assert.equal(recorded.at(-1), "0023_file_assets_storage_index.sql");
     assert.equal(
       database.prepare("SELECT COUNT(*) AS n FROM vehicle_types").get().n,
       0,
@@ -277,7 +277,7 @@ test("reconciliation is idempotent on a proven tail and refuses ambiguous gaps",
   const database = scratchDatabase("reconcile");
   try {
     database.exec(
-      "DELETE FROM d1_migrations WHERE name IN ('0020_employee_codes.sql','0021_wash_cards.sql','0022_session_login_location.sql');",
+      "DELETE FROM d1_migrations WHERE name IN ('0020_employee_codes.sql','0021_wash_cards.sql','0022_session_login_location.sql','0023_file_assets_storage_index.sql');",
     );
     const before = analyze(database);
     assert.equal(before.status, "safe");
@@ -285,6 +285,7 @@ test("reconciliation is idempotent on a proven tail and refuses ambiguous gaps",
       "0020_employee_codes.sql",
       "0021_wash_cards.sql",
       "0022_session_login_location.sql",
+      "0023_file_assets_storage_index.sql",
     ]);
     for (const statement of buildReconciliationStatements(before)) {
       database.prepare(statement).run();

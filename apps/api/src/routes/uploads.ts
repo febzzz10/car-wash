@@ -10,6 +10,7 @@ import {
 } from "../middleware/auth";
 import { randomToken } from "../security/encoding";
 import { auditStatement } from "../services/audit";
+import { scheduleR2StorageCheck } from "../services/r2-storage";
 import type { AppBindings } from "../types";
 
 const deletePermissions: Record<string, Permission> = {
@@ -231,6 +232,7 @@ uploadRoutes.post(
         }),
       ]);
       await c.env.CACHE.delete(`capture:${nonce}`);
+      scheduleR2StorageCheck(c, "UPLOAD_TRIGGER");
     } catch {
       await c.env.UPLOADS.delete(objectKey).catch(() => undefined);
       throw new ApiError(

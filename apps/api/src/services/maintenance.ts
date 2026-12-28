@@ -1,3 +1,5 @@
+import { enforceR2StorageBudget } from "./r2-storage";
+
 interface RetainedAsset {
   readonly branch_id: string | null;
   readonly created_at: string;
@@ -233,5 +235,6 @@ export async function runScheduledMaintenance(
   )
     .bind(new Date(now.getTime() - 90 * 86_400_000).toISOString())
     .run();
+  await enforceR2StorageBudget(env, { now, source: "CRON" });
   await reconcileOperationalCaches(env, now);
 }

@@ -2574,6 +2574,38 @@ legend {
   flex-direction: column;
   gap: 22px;
 }
+.storage-usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  grid-column: 2;
+}
+.storage-usage-header {
+  align-items: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+.storage-progress-track {
+  background: var(--surface-200, #e2e8f0);
+  border-radius: 999px;
+  height: 10px;
+  overflow: hidden;
+  width: 100%;
+}
+.storage-progress-fill {
+  background: var(--water-600, #0284c7);
+  border-radius: 999px;
+  height: 100%;
+  transition: width 0.2s ease;
+}
+.storage-progress-fill--warning {
+  background: var(--amber-600, #d97706);
+}
+.storage-breakdown-table {
+  width: 100%;
+}
 .account-card {
   margin: 0 auto;
   max-width: 560px;
@@ -3035,6 +3067,9 @@ legend {
   .invoice-layout,
   .settings-layout {
     grid-template-columns: 1fr;
+  }
+  .storage-usage-card {
+    grid-column: 1;
   }
   .settings-nav {
     flex-direction: row;

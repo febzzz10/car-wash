@@ -20,7 +20,7 @@ _Scope: Full production-readiness audit across `apps/api`, `apps/web`, `packages
 | BUG-11 | Low-Medium | `GET /api/v1/invoices/:id` has 5 dead `Number(x) ?? 0` expressions (`no-constant-binary-expression`) | `apps/api/src/routes/invoices.ts` | Fixed & Verified |
 | BUG-12 | Operational | Missing API Worker observability & ESLint scanning vendor/generated directories | `apps/api/wrangler.jsonc`, `eslint.config.js` | Fixed & Verified |
 
-## Verification Results (2026-12-29 — Local, Pending Deploy)
+## Verification Results (2026-12-29 — Deployed)
 
 - **TypeScript typecheck (`npm run typecheck`)**: 0 errors across `@washpro/api`, `@washpro/web`, `@washpro/contracts`, `@washpro/domain`.
 - **Automated tests**:
@@ -35,7 +35,11 @@ _Scope: Full production-readiness audit across `apps/api`, `apps/web`, `packages
   - `validate-production-deploy.mjs`: **passed**
   - `@washpro/api` `wrangler deploy --dry-run --env="" --outdir dist`: **passed** (`1970.24 KiB / gzip: 413.75 KiB`)
 - **ESLint**: 0 errors on all modified source files and new test files (13 pre-existing `no-non-null-assertion` errors remain in untouched lines of `apps/api/test/customer-history-pagination.test.ts` and `apps/api/test/gmail.test.ts`).
-- **Hygiene**: `git diff --check` clean. No commit, push, or deploy performed.
+- **Hygiene**: `git diff --check` clean.
+- **Deployment (commit `bf033aa`)**:
+  - API Worker (`car-wash`): Version ID `eba2fac2-ac61-44d6-b576-5b8a8265e203`
+  - Web Worker (`washpro-web`): Version ID `6bf4c9bb-4518-400e-a778-8aebf3a985f4`
+  - Post-deploy endpoint checks: `GET /login` → `200 text/html`, `POST /api/v1/auth/login` (invalid password) → `401 AUTH_INVALID_CREDENTIALS`, `GET /invoice/test` → `404 RESOURCE_NOT_FOUND`, `GET /api/v1/auth/session` (unauth) → `401 AUTH_SESSION_EXPIRED`.
 
 ---
 

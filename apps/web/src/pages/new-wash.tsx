@@ -1528,10 +1528,6 @@ function NewCustomerDialog({
       <form className="dialog-form" onSubmit={(event) => void submit(event)}>
         {error === null ? null : <div className="form-alert">{error}</div>}
         <label>
-          <span>Full name</span>
-          <input name="fullName" required />
-        </label>
-        <label>
           <span>WhatsApp / Phone Number</span>
           <input
             autoComplete="off"
@@ -1595,6 +1591,10 @@ function NewCustomerDialog({
             ))}
           </div>
         ) : null}
+        <label>
+          <span>Full name</span>
+          <input name="fullName" required />
+        </label>
         <label>
           <span>Email (optional)</span>
           <input name="email" type="email" />

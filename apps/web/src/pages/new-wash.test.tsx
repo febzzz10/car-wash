@@ -1502,6 +1502,36 @@ const SEARCH_RESULT_ARUN_KUMAR = {
 };
 
 describe("New Wash — Add customer phone lookup", () => {
+  it("renders WhatsApp / Phone Number and duplicate match card before Full name", async () => {
+    vi.mocked(api).mockResolvedValueOnce(customerSearchPayload([SEARCH_RESULT_ARUN]) as any);
+    const { default: NewWashPage } = await import("./new-wash");
+    render(<MemoryRouter><NewWashPage /></MemoryRouter>);
+    openAddCustomerDialog();
+    const phoneInput = dialogPhoneInput();
+    const nameInput = screen.getByLabelText("Full name") as HTMLInputElement;
+    expect(
+      Boolean(
+        phoneInput.compareDocumentPosition(nameInput) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    fireEvent.change(phoneInput, {
+      target: { value: "8590384225" },
+    });
+    await vi.waitFor(
+      () => {
+        const existingHeading = screen.getByText("Existing customer found");
+        expect(
+          Boolean(
+            existingHeading.compareDocumentPosition(nameInput) &
+              Node.DOCUMENT_POSITION_FOLLOWING,
+          ),
+        ).toBe(true);
+      },
+      { timeout: 500 },
+    );
+  });
+
   it("does not trigger a lookup when the phone field is empty", async () => {
     const { default: NewWashPage } = await import("./new-wash");
     render(<MemoryRouter><NewWashPage /></MemoryRouter>);

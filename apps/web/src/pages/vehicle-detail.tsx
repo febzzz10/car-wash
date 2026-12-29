@@ -1,5 +1,6 @@
 import { ArrowLeft, Car, Edit3, History, Power } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import type { VehicleType } from "@washpro/contracts";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import {
@@ -16,8 +17,10 @@ import { useApiData } from "../hooks/use-api-data";
 import { useMaskedPhone } from "../hooks/use-masked-phone";
 import { api, jsonBody } from "../lib/api";
 import { dateTime, money } from "../lib/format";
+import VehicleColourAutocomplete from "../components/vehicle-colour-autocomplete";
 import VehicleMakeAutocomplete from "../components/vehicle-make-autocomplete";
 import VehicleModelAutocomplete from "../components/vehicle-model-autocomplete";
+import { normalizeLookupKey } from "../data/indian-vehicles";
 import VehicleTypeSelect from "../components/vehicle-type-select";
 import {
   WashCardWidget,
@@ -289,10 +292,31 @@ function VehicleEditDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [vehicleTypeCode, setVehicleTypeCode] = useState(
-    vehicle.vehicle_type_code,
+  const [vehicleTypeCode, setVehicleTypeCode] = useState<VehicleType | "">(
+    vehicle.vehicle_type_code as VehicleType | "",
   );
+  const [make, setMake] = useState(vehicle.make ?? "");
+  const [model, setModel] = useState(vehicle.model ?? "");
+  const [colour, setColour] = useState(vehicle.colour ?? "");
   const [fieldError, setFieldError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setVehicleTypeCode(vehicle.vehicle_type_code as VehicleType | "");
+    setMake(vehicle.make ?? "");
+    setModel(vehicle.model ?? "");
+    setColour(vehicle.colour ?? "");
+    setFieldError(null);
+    setError(null);
+  }, [
+    open,
+    vehicle.id,
+    vehicle.vehicle_type_code,
+    vehicle.make,
+    vehicle.model,
+    vehicle.colour,
+  ]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (vehicleTypeCode === "") {
@@ -301,17 +325,20 @@ function VehicleEditDialog({
     }
     setFieldError(null);
     const values = new FormData(event.currentTarget);
+    const trimmedMake = make.trim();
+    const trimmedModel = model.trim();
+    const trimmedColour = colour.trim();
     setBusy(true);
     setError(null);
     try {
       await api(`/vehicles/${vehicle.id}`, {
         ...jsonBody({
-          colour: values.get("colour") || null,
+          colour: trimmedColour || null,
           fuelType: values.get("fuelType") || null,
-          make: values.get("make") || null,
+          make: trimmedMake || null,
           manufacturingYear:
             values.get("year") === "" ? null : Number(values.get("year")),
-          model: values.get("model") || null,
+          model: trimmedModel || null,
           notes: values.get("notes") || null,
           registrationNumber: values.get("registrationNumber"),
           vehicleTypeCode,
@@ -353,7 +380,11 @@ function VehicleEditDialog({
             <VehicleTypeSelect
               {...(fieldError !== null ? { error: fieldError } : {})}
               onChange={(code) => {
-                setVehicleTypeCode(code);
+                if (code !== vehicleTypeCode) {
+                  setMake("");
+                  setModel("");
+                }
+                setVehicleTypeCode(code as VehicleType | "");
                 setFieldError(null);
               }}
               value={vehicleTypeCode}
@@ -362,15 +393,31 @@ function VehicleEditDialog({
           <label>
             <span>Make</span>
             <VehicleMakeAutocomplete
-              defaultValue={vehicle.make ?? ""}
               name="make"
+              onChange={(nextMake) => {
+                if (normalizeLookupKey(nextMake) !== normalizeLookupKey(make)) {
+                  setModel("");
+                }
+                setMake(nextMake);
+              }}
+              placeholder="e.g. Maruti Suzuki, Hyundai"
+              value={make}
+              vehicleType={vehicleTypeCode}
             />
           </label>
           <label>
             <span>Model</span>
             <VehicleModelAutocomplete
-              defaultValue={vehicle.model ?? ""}
+              make={make}
               name="model"
+              onChange={setModel}
+              placeholder={
+                make.trim() !== ""
+                  ? `Select ${make.trim()} model`
+                  : "e.g. Swift, Creta, Activa"
+              }
+              value={model}
+              vehicleType={vehicleTypeCode}
             />
           </label>
           <label>
@@ -385,7 +432,12 @@ function VehicleEditDialog({
           </label>
           <label>
             <span>Colour</span>
-            <input defaultValue={vehicle.colour ?? ""} name="colour" />
+            <VehicleColourAutocomplete
+              name="colour"
+              onChange={setColour}
+              placeholder="e.g. White, Matte Black"
+              value={colour}
+            />
           </label>
           <label>
             <span>Fuel type</span>

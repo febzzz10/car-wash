@@ -2378,3 +2378,91 @@ describe("New Wash — admin selected customer visibility", () => {
     expect(dialogPhoneInput()).toHaveAttribute("autocomplete", "off");
   });
 });
+
+describe("NewVehicleDialog — dependent autocomplete", () => {
+  it("scopes makes by vehicle type, filters models by make, resets dependent fields on change, renders colour swatches, and allows custom input", async () => {
+    const onCreated = vi.fn();
+    const { NewVehicleDialog } = await import("./new-wash");
+    render(
+      <NewVehicleDialog
+        customerId="c-1"
+        onClose={vi.fn()}
+        onCreated={onCreated}
+        open
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog");
+    const regInput = within(dialog).getByLabelText("Registration number");
+    const makeInput = within(dialog).getByLabelText("Make") as HTMLInputElement;
+    const modelInput = within(dialog).getByLabelText("Model") as HTMLInputElement;
+    const colourInput = within(dialog).getByLabelText("Colour") as HTMLInputElement;
+
+    // Two Wheeler → shows Hero & Royal Enfield
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Two Wheeler/ }));
+    fireEvent.focus(makeInput);
+    expect(within(dialog).getByRole("option", { name: "Hero" })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: "Royal Enfield" })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: "Maruti Suzuki" })).toBeNull();
+
+    fireEvent.change(makeInput, { target: { value: "Royal Enfield" } });
+    fireEvent.focus(modelInput);
+    expect(within(dialog).getByRole("option", { name: "Classic 350" })).toBeTruthy();
+    fireEvent.mouseDown(within(dialog).getByRole("option", { name: "Classic 350" }));
+    expect(modelInput.value).toBe("Classic 350");
+
+    // Switching Vehicle type to Four Wheeler resets Make & Model
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Four Wheeler" }));
+    expect(makeInput.value).toBe("");
+    expect(modelInput.value).toBe("");
+
+    fireEvent.focus(makeInput);
+    expect(within(dialog).getByRole("option", { name: "Maruti Suzuki" })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: "Hyundai" })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: "Royal Enfield" })).toBeNull();
+
+    // Selecting Hyundai filters Model to Hyundai models
+    fireEvent.change(makeInput, { target: { value: "Hyundai" } });
+    fireEvent.focus(modelInput);
+    expect(within(dialog).getByRole("option", { name: "Creta" })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: "i20" })).toBeTruthy();
+    fireEvent.mouseDown(within(dialog).getByRole("option", { name: "Creta" }));
+    expect(modelInput.value).toBe("Creta");
+
+    // Changing Make clears Model
+    fireEvent.change(makeInput, { target: { value: "CustomMake" } });
+    expect(modelInput.value).toBe("");
+
+    // Custom Model & Colour (with swatch check on focus first)
+    fireEvent.focus(colourInput);
+    expect(dialog.querySelector(".autocomplete-swatch")).toBeTruthy();
+    fireEvent.change(colourInput, { target: { value: "bl" } });
+    expect(within(dialog).getByRole("option", { name: "Black" })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: "Blue" })).toBeTruthy();
+
+    fireEvent.change(regInput, { target: { value: "KL07XY9999" } });
+    fireEvent.change(modelInput, { target: { value: "CustomModel" } });
+    fireEvent.change(colourInput, { target: { value: "Cosmic Teal" } });
+
+    vi.mocked(api).mockResolvedValueOnce({ id: "v-new" } as never);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add vehicle" }));
+
+    await vi.waitFor(() => {
+      expect(api).toHaveBeenCalledWith(
+        "/vehicles",
+        expect.objectContaining({
+          body: JSON.stringify({
+            colour: "Cosmic Teal",
+            customerId: "c-1",
+            make: "CustomMake",
+            model: "CustomModel",
+            registrationNumber: "KL07XY9999",
+            vehicleTypeCode: "FOUR_WHEELER",
+          }),
+          method: "POST",
+        }),
+      );
+      expect(onCreated).toHaveBeenCalledWith({ id: "v-new" });
+    });
+  });
+});

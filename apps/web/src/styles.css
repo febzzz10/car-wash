@@ -1432,7 +1432,7 @@ textarea:focus {
   left: 0;
   list-style: none;
   margin: 2px 0 0;
-  max-height: 280px;
+  max-height: 220px;
   overflow-y: auto;
   padding: 4px 0;
   position: absolute;
@@ -1441,10 +1441,21 @@ textarea:focus {
 }
 
 .autocomplete-option {
+  align-items: center;
   cursor: pointer;
+  display: flex;
   font-size: 0.83rem;
+  gap: 8px;
   line-height: 1.4;
   padding: 8px 11px;
+}
+
+.autocomplete-swatch {
+  border: 1px solid rgb(15 23 42 / 22%);
+  border-radius: 9999px;
+  flex-shrink: 0;
+  height: 14px;
+  width: 14px;
 }
 
 .autocomplete-option:hover {

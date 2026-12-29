@@ -25,8 +25,11 @@ import {
   SearchField,
   SkeletonRows,
 } from "../components/ui";
+import type { VehicleType } from "@washpro/contracts";
+import VehicleColourAutocomplete from "../components/vehicle-colour-autocomplete";
 import VehicleMakeAutocomplete from "../components/vehicle-make-autocomplete";
 import VehicleModelAutocomplete from "../components/vehicle-model-autocomplete";
+import { normalizeLookupKey } from "../data/indian-vehicles";
 import VehicleTypeSelect from "../components/vehicle-type-select";
 import {
   WashCardMiniBanner,
@@ -1631,8 +1634,22 @@ export function NewVehicleDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [vehicleTypeCode, setVehicleTypeCode] = useState("");
+  const [vehicleTypeCode, setVehicleTypeCode] = useState<VehicleType | "">("");
+  const [make, setMake] = useState("");
+  const [model, setModel] = useState("");
+  const [colour, setColour] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setVehicleTypeCode("");
+    setMake("");
+    setModel("");
+    setColour("");
+    setFieldError(null);
+    setError(null);
+  }, [open]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (vehicleTypeCode === "") {
@@ -1643,13 +1660,16 @@ export function NewVehicleDialog({
     setBusy(true);
     setError(null);
     const data = new FormData(event.currentTarget);
+    const trimmedMake = make.trim();
+    const trimmedModel = model.trim();
+    const trimmedColour = colour.trim();
     try {
       const result = await api<VehicleRecord>("/vehicles", {
         ...jsonBody({
-          colour: data.get("colour") || undefined,
+          colour: trimmedColour || undefined,
           customerId,
-          make: data.get("make") || undefined,
-          model: data.get("model") || undefined,
+          make: trimmedMake || undefined,
+          model: trimmedModel || undefined,
           registrationNumber: data.get("registrationNumber"),
           vehicleTypeCode,
         }),
@@ -1683,7 +1703,11 @@ export function NewVehicleDialog({
           <VehicleTypeSelect
             {...(fieldError !== null ? { error: fieldError } : {})}
             onChange={(code) => {
-              setVehicleTypeCode(code);
+              if (code !== vehicleTypeCode) {
+                setMake("");
+                setModel("");
+              }
+              setVehicleTypeCode(code as VehicleType | "");
               setFieldError(null);
             }}
             value={vehicleTypeCode}
@@ -1692,16 +1716,43 @@ export function NewVehicleDialog({
         <div className="form-grid">
           <label>
             <span>Make</span>
-            <VehicleMakeAutocomplete name="make" />
+            <VehicleMakeAutocomplete
+              name="make"
+              onChange={(nextMake) => {
+                if (normalizeLookupKey(nextMake) !== normalizeLookupKey(make)) {
+                  setModel("");
+                }
+                setMake(nextMake);
+              }}
+              placeholder="e.g. Maruti Suzuki, Hyundai"
+              value={make}
+              vehicleType={vehicleTypeCode}
+            />
           </label>
           <label>
             <span>Model</span>
-            <VehicleModelAutocomplete name="model" />
+            <VehicleModelAutocomplete
+              make={make}
+              name="model"
+              onChange={setModel}
+              placeholder={
+                make.trim() !== ""
+                  ? `Select ${make.trim()} model`
+                  : "e.g. Swift, Creta, Activa"
+              }
+              value={model}
+              vehicleType={vehicleTypeCode}
+            />
           </label>
         </div>
         <label>
           <span>Colour</span>
-          <input name="colour" />
+          <VehicleColourAutocomplete
+            name="colour"
+            onChange={setColour}
+            placeholder="e.g. White, Matte Black"
+            value={colour}
+          />
         </label>
         <div className="dialog-actions">
           <Button onClick={onClose} tone="secondary" type="button">

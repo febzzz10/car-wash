@@ -1,24 +1,29 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
+import {
+  filterAndMergeSuggestions,
+  type AutocompleteSuggestion,
+} from "../data/indian-vehicles";
 import { api, queryString } from "../lib/api";
 
-const DEBOUNCE_MS = 200;
-const MAX_SUGGESTIONS = 10;
+export type { AutocompleteSuggestion };
 
-interface Suggestion {
-  readonly name: string;
-}
+const DEBOUNCE_MS = 200;
 
 interface VehicleAttributeAutocompleteProps {
   readonly "aria-describedby"?: string;
   readonly className?: string;
   readonly defaultValue?: string;
   readonly disabled?: boolean;
-  readonly endpoint: string;
+  readonly endpoint?: string;
+  readonly filterRemoteSuggestion?: (item: AutocompleteSuggestion) => boolean;
+  readonly localSuggestions?: readonly AutocompleteSuggestion[];
   readonly maxLength?: number;
+  readonly maxSuggestions?: number;
   readonly name: string;
   readonly onBlur?: () => void;
   readonly onChange?: (value: string) => void;
+  readonly openOnFocus?: boolean;
   readonly placeholder?: string;
   readonly required?: boolean;
   readonly value?: string;
@@ -30,18 +35,27 @@ export default function VehicleAttributeAutocomplete({
   defaultValue,
   disabled = false,
   endpoint,
+  filterRemoteSuggestion,
+  localSuggestions,
   maxLength,
+  maxSuggestions,
   name,
   onBlur,
   onChange,
+  openOnFocus,
   placeholder,
   required = false,
   value: controlledValue,
 }: VehicleAttributeAutocompleteProps) {
+  const hasLocal = localSuggestions !== undefined;
+  const effectiveOpenOnFocus = openOnFocus ?? hasLocal;
+  const effectiveMaxSuggestions = maxSuggestions ?? (hasLocal ? 25 : 10);
   const isControlled = controlledValue !== undefined;
   const [internalValue, setInternalValue] = useState(defaultValue ?? "");
   const value = isControlled ? controlledValue : internalValue;
-  const [suggestions, setSuggestions] = useState<readonly Suggestion[]>([]);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<
+    readonly AutocompleteSuggestion[]
+  >([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [loading, setLoading] = useState(false);
@@ -51,53 +65,102 @@ export default function VehicleAttributeAutocomplete({
   const requestSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressAutoOpenRef = useRef(true);
+  const skipNextFocusOpenRef = useRef(false);
   const groupId = useId();
   const listboxId = `${groupId}-listbox`;
   const inputId = `${groupId}-input`;
 
+  const filteredRemote = useMemo(() => {
+    if (filterRemoteSuggestion === undefined) return remoteSuggestions;
+    return remoteSuggestions.filter(filterRemoteSuggestion);
+  }, [remoteSuggestions, filterRemoteSuggestion]);
+
+  const suggestions = useMemo<readonly AutocompleteSuggestion[]>(() => {
+    if (!hasLocal) return filteredRemote;
+    return filterAndMergeSuggestions(
+      value,
+      localSuggestions,
+      filteredRemote,
+      effectiveMaxSuggestions,
+    );
+  }, [
+    hasLocal,
+    localSuggestions,
+    value,
+    filteredRemote,
+    effectiveMaxSuggestions,
+  ]);
+
   const fetchSuggestions = useCallback(
     async (query: string, seq: number) => {
+      if (endpoint === undefined) return;
       if (abortRef.current !== null) abortRef.current.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       setLoading(true);
       try {
-        const result = await api<readonly Suggestion[]>(
-          `${endpoint}${queryString({ q: query, limit: String(MAX_SUGGESTIONS) })}`,
+        const result = await api<readonly AutocompleteSuggestion[]>(
+          `${endpoint}${queryString({ q: query, limit: String(Math.min(effectiveMaxSuggestions, 20)) })}`,
           { signal: controller.signal },
         );
         if (seq !== requestSeq.current) return;
-        setSuggestions(result);
-        setOpen(result.length > 0);
-        setActiveIndex(-1);
+        setRemoteSuggestions(result);
+        if (!hasLocal) {
+          setOpen(!suppressAutoOpenRef.current && result.length > 0);
+          setActiveIndex(-1);
+        }
       } catch (error: unknown) {
         if (error instanceof DOMException && error.name === "AbortError") return;
         if (seq !== requestSeq.current) return;
-        setSuggestions([]);
-        setOpen(false);
+        setRemoteSuggestions([]);
+        if (!hasLocal) {
+          setOpen(false);
+        }
       } finally {
         if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [endpoint],
+    [endpoint, effectiveMaxSuggestions, hasLocal],
   );
 
   useEffect(() => {
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
-    if (value === "") {
-      setSuggestions([]);
-      setOpen(false);
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      setRemoteSuggestions([]);
       setLoading(false);
+      if (!hasLocal) {
+        setOpen(false);
+      }
       return;
     }
+    if (endpoint === undefined) return;
     const seq = ++requestSeq.current;
     debounceRef.current = setTimeout(() => {
-      void fetchSuggestions(value, seq);
+      void fetchSuggestions(trimmed, seq);
     }, DEBOUNCE_MS);
     return () => {
       if (debounceRef.current !== null) clearTimeout(debounceRef.current);
     };
-  }, [value, fetchSuggestions]);
+  }, [value, endpoint, fetchSuggestions, hasLocal]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+      if (abortRef.current !== null) abortRef.current.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeIndex < 0 || !open) return;
+    const activeEl = listboxRef.current?.children[activeIndex] as
+      | HTMLElement
+      | undefined;
+    if (typeof activeEl?.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeIndex, open]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -105,7 +168,9 @@ export default function VehicleAttributeAutocomplete({
         containerRef.current !== null &&
         !containerRef.current.contains(event.target as Node)
       ) {
+        suppressAutoOpenRef.current = true;
         setOpen(false);
+        setActiveIndex(-1);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -114,21 +179,57 @@ export default function VehicleAttributeAutocomplete({
 
   function handleInputChange(event: React.ChangeEvent<HTMLInputElement>) {
     const newValue = event.target.value;
+    suppressAutoOpenRef.current = false;
     if (!isControlled) setInternalValue(newValue);
     onChange?.(newValue);
+    if (hasLocal) {
+      const nextMatches = filterAndMergeSuggestions(
+        newValue,
+        localSuggestions,
+        filteredRemote,
+        effectiveMaxSuggestions,
+      );
+      setOpen(nextMatches.length > 0);
+      setActiveIndex(-1);
+    }
   }
 
-  function selectSuggestion(suggestion: Suggestion) {
+  function handleFocus() {
+    if (skipNextFocusOpenRef.current) {
+      skipNextFocusOpenRef.current = false;
+      return;
+    }
+    if (!effectiveOpenOnFocus || disabled) return;
+    suppressAutoOpenRef.current = false;
+    if (suggestions.length > 0) {
+      setOpen(true);
+      setActiveIndex(-1);
+    }
+  }
+
+  function selectSuggestion(suggestion: AutocompleteSuggestion) {
+    suppressAutoOpenRef.current = true;
     if (!isControlled) setInternalValue(suggestion.name);
     onChange?.(suggestion.name);
-    setSuggestions([]);
+    if (!hasLocal) setRemoteSuggestions([]);
     setOpen(false);
     setActiveIndex(-1);
-    inputRef.current?.focus();
+    if (document.activeElement !== inputRef.current) {
+      skipNextFocusOpenRef.current = true;
+      inputRef.current?.focus();
+    }
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (!open || suggestions.length === 0) return;
+    if (!open || suggestions.length === 0) {
+      if (event.key === "ArrowDown" && suggestions.length > 0) {
+        event.preventDefault();
+        suppressAutoOpenRef.current = false;
+        setOpen(true);
+        setActiveIndex(0);
+      }
+      return;
+    }
 
     switch (event.key) {
       case "ArrowDown": {
@@ -154,6 +255,7 @@ export default function VehicleAttributeAutocomplete({
       }
       case "Escape": {
         event.preventDefault();
+        suppressAutoOpenRef.current = true;
         setOpen(false);
         setActiveIndex(-1);
         break;
@@ -165,26 +267,33 @@ export default function VehicleAttributeAutocomplete({
     onBlur?.();
   }
 
-  function handleSuggestionMouseDown(event: React.MouseEvent, suggestion: Suggestion) {
+  function handleSuggestionMouseDown(
+    event: React.MouseEvent,
+    suggestion: AutocompleteSuggestion,
+  ) {
     event.preventDefault();
     selectSuggestion(suggestion);
   }
 
+  const isVisible = open && suggestions.length > 0;
   const activeDescendantId =
-    activeIndex >= 0 && open
+    activeIndex >= 0 && isVisible
       ? `${groupId}-option-${activeIndex}`
       : undefined;
 
   return (
-    <div className={`autocomplete-wrapper${className !== "" ? ` ${className}` : ""}`} ref={containerRef}>
+    <div
+      className={`autocomplete-wrapper${className !== "" ? ` ${className}` : ""}`}
+      ref={containerRef}
+    >
       <input
         aria-activedescendant={activeDescendantId}
         aria-autocomplete="list"
-        aria-controls={open ? listboxId : undefined}
+        aria-controls={isVisible ? listboxId : undefined}
         aria-describedby={ariaDescribedby}
-        aria-expanded={open}
+        aria-expanded={isVisible}
         aria-haspopup="listbox"
-        aria-owns={open ? listboxId : undefined}
+        aria-owns={isVisible ? listboxId : undefined}
         autoComplete="off"
         disabled={disabled}
         id={inputId}
@@ -192,6 +301,7 @@ export default function VehicleAttributeAutocomplete({
         name={name}
         onBlur={handleBlur}
         onChange={handleInputChange}
+        onFocus={handleFocus}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         ref={inputRef}
@@ -203,7 +313,7 @@ export default function VehicleAttributeAutocomplete({
       {loading ? (
         <span aria-hidden className="autocomplete-spinner" />
       ) : null}
-      {open && suggestions.length > 0 ? (
+      {isVisible ? (
         <ul
           className="autocomplete-listbox"
           id={listboxId}
@@ -218,10 +328,19 @@ export default function VehicleAttributeAutocomplete({
                 className={`autocomplete-option${isActive ? " autocomplete-option--active" : ""}`}
                 id={`${groupId}-option-${index}`}
                 key={suggestion.name}
-                onMouseDown={(event) => handleSuggestionMouseDown(event, suggestion)}
+                onMouseDown={(event) =>
+                  handleSuggestionMouseDown(event, suggestion)
+                }
                 role="option"
               >
-                {suggestion.name}
+                {suggestion.swatch !== undefined ? (
+                  <span
+                    aria-hidden="true"
+                    className="autocomplete-swatch"
+                    style={{ background: suggestion.swatch }}
+                  />
+                ) : null}
+                <span>{suggestion.name}</span>
               </li>
             );
           })}

@@ -6,7 +6,7 @@ import type { AppBindings } from "../types";
 
 const MAX_QUERY_LENGTH = 80;
 
-function buildPrefixRange(query: string): { lower: string; upper: string } {
+export function buildPrefixRange(query: string): { lower: string; upper: string } {
   const lower = query.toLowerCase();
   let upper = lower;
   for (let i = upper.length - 1; i >= 0; i--) {

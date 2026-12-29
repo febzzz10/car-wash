@@ -257,48 +257,60 @@ couponRoutes.patch("/:id", async (c) => {
     serviceIds ?? [],
   );
   const now = new Date().toISOString();
-  const result = await c.env.DB.prepare(
-    `UPDATE coupons SET
-    code = COALESCE(?, code), code_normalized = COALESCE(?, code_normalized),
-    description = CASE WHEN ? = 1 THEN ? ELSE description END,
-    discount_type = COALESCE(?, discount_type), discount_value = COALESCE(?, discount_value),
-    minimum_bill_minor = COALESCE(?, minimum_bill_minor),
-    maximum_discount_minor = CASE WHEN ? = 1 THEN ? ELSE maximum_discount_minor END,
-    start_at = COALESCE(?, start_at), expires_at = COALESCE(?, expires_at),
-    total_usage_limit = CASE WHEN ? = 1 THEN ? ELSE total_usage_limit END,
-    usage_limit_per_customer = CASE WHEN ? = 1 THEN ? ELSE usage_limit_per_customer END,
-    new_customers_only = COALESCE(?, new_customers_only), updated_by_user_id = ?,
-    updated_at = ?, version = version + 1
-    WHERE id = ? AND organization_id = ? AND version = ?`,
-  )
-    .bind(
-      parsed.data.code === undefined ? null : normalizeCode(parsed.data.code),
-      parsed.data.code === undefined ? null : normalizeCode(parsed.data.code),
-      parsed.data.description === undefined ? 0 : 1,
-      parsed.data.description ?? null,
-      parsed.data.discountType ?? null,
-      parsed.data.discountValue ?? null,
-      parsed.data.minimumBillMinor ?? null,
-      parsed.data.maximumDiscountMinor === undefined ? 0 : 1,
-      parsed.data.maximumDiscountMinor ?? null,
-      parsed.data.startAt ?? null,
-      parsed.data.expiresAt ?? null,
-      parsed.data.totalUsageLimit === undefined ? 0 : 1,
-      parsed.data.totalUsageLimit ?? null,
-      parsed.data.usageLimitPerCustomer === undefined ? 0 : 1,
-      parsed.data.usageLimitPerCustomer ?? null,
-      parsed.data.newCustomersOnly === undefined
-        ? null
-        : parsed.data.newCustomersOnly
-          ? 1
-          : 0,
-      auth.userId,
-      now,
-      c.req.param("id"),
-      auth.organizationId,
-      parsed.data.version,
+  let result: D1Result;
+  try {
+    result = await c.env.DB.prepare(
+      `UPDATE coupons SET
+      code = COALESCE(?, code), code_normalized = COALESCE(?, code_normalized),
+      description = CASE WHEN ? = 1 THEN ? ELSE description END,
+      discount_type = COALESCE(?, discount_type), discount_value = COALESCE(?, discount_value),
+      minimum_bill_minor = COALESCE(?, minimum_bill_minor),
+      maximum_discount_minor = CASE WHEN ? = 1 THEN ? ELSE maximum_discount_minor END,
+      start_at = COALESCE(?, start_at), expires_at = COALESCE(?, expires_at),
+      total_usage_limit = CASE WHEN ? = 1 THEN ? ELSE total_usage_limit END,
+      usage_limit_per_customer = CASE WHEN ? = 1 THEN ? ELSE usage_limit_per_customer END,
+      new_customers_only = COALESCE(?, new_customers_only), updated_by_user_id = ?,
+      updated_at = ?, version = version + 1
+      WHERE id = ? AND organization_id = ? AND version = ?`,
     )
-    .run();
+      .bind(
+        parsed.data.code === undefined ? null : normalizeCode(parsed.data.code),
+        parsed.data.code === undefined ? null : normalizeCode(parsed.data.code),
+        parsed.data.description === undefined ? 0 : 1,
+        parsed.data.description ?? null,
+        parsed.data.discountType ?? null,
+        parsed.data.discountValue ?? null,
+        parsed.data.minimumBillMinor ?? null,
+        parsed.data.maximumDiscountMinor === undefined ? 0 : 1,
+        parsed.data.maximumDiscountMinor ?? null,
+        parsed.data.startAt ?? null,
+        parsed.data.expiresAt ?? null,
+        parsed.data.totalUsageLimit === undefined ? 0 : 1,
+        parsed.data.totalUsageLimit ?? null,
+        parsed.data.usageLimitPerCustomer === undefined ? 0 : 1,
+        parsed.data.usageLimitPerCustomer ?? null,
+        parsed.data.newCustomersOnly === undefined
+          ? null
+          : parsed.data.newCustomersOnly
+            ? 1
+            : 0,
+        auth.userId,
+        now,
+        c.req.param("id"),
+        auth.organizationId,
+        parsed.data.version,
+      )
+      .run();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("UNIQUE")) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "That normalized coupon code is already in use.",
+      );
+    }
+    throw error;
+  }
   if (result.meta.changes === 0)
     throw new ApiError(
       409,

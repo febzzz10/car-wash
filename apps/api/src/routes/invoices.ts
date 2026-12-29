@@ -969,11 +969,11 @@ invoiceRoutes.get("/:id", requirePermission("invoices.generate"), async (c) => {
   if (invoice === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "Invoice not found.");
   const hasCategorizedDiscounts =
-    (Number(invoice.coupon_discount_minor) ?? 0) > 0 ||
-    (Number(invoice.referral_discount_minor) ?? 0) > 0 ||
-    (Number(invoice.reward_discount_minor) ?? 0) > 0 ||
-    (Number(invoice.manual_discount_minor) ?? 0) > 0;
-  if (!hasCategorizedDiscounts && (Number(invoice.discount_minor) ?? 0) > 0) {
+    Number(invoice.coupon_discount_minor ?? 0) > 0 ||
+    Number(invoice.referral_discount_minor ?? 0) > 0 ||
+    Number(invoice.reward_discount_minor ?? 0) > 0 ||
+    Number(invoice.manual_discount_minor ?? 0) > 0;
+  if (!hasCategorizedDiscounts && Number(invoice.discount_minor ?? 0) > 0) {
     if (typeof invoice.invoice_snapshot_json === "string") {
       try {
         const snap = JSON.parse(invoice.invoice_snapshot_json) as Record<

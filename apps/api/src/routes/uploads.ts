@@ -427,11 +427,12 @@ uploadRoutes.get(
 uploadRoutes.delete("/:id", async (c) => {
   const auth = c.get("auth");
   const asset = await c.env.DB.prepare(
-    "SELECT id, object_key, asset_type, uploaded_by_user_id FROM file_assets WHERE id = ? AND organization_id = ? AND upload_status IN ('PENDING', 'READY')",
+    "SELECT id, bucket_name, object_key, asset_type, uploaded_by_user_id FROM file_assets WHERE id = ? AND organization_id = ? AND upload_status IN ('PENDING', 'READY')",
   )
     .bind(c.req.param("id"), auth.organizationId)
     .first<{
       asset_type: string;
+      bucket_name: "UPLOADS" | "INVOICES";
       id: string;
       object_key: string;
       uploaded_by_user_id: string;
@@ -456,9 +457,9 @@ uploadRoutes.delete("/:id", async (c) => {
       "You cannot remove another user's upload.",
     );
   const linked = await c.env.DB.prepare(
-    `SELECT 1 AS linked FROM vehicle_photos WHERE file_asset_id = ? UNION ALL SELECT 1 FROM expense_attachments WHERE file_asset_id = ? UNION ALL SELECT 1 FROM invoices WHERE pdf_asset_id = ? OR business_logo_asset_id = ? LIMIT 1`,
+    `SELECT 1 AS linked FROM vehicle_photos WHERE file_asset_id = ? UNION ALL SELECT 1 FROM expense_attachments WHERE file_asset_id = ? UNION ALL SELECT 1 FROM invoices WHERE pdf_asset_id = ? OR business_logo_asset_id = ? UNION ALL SELECT 1 FROM business_settings WHERE organization_id = ? AND setting_key = 'business.logo_asset_id' AND value_text = ? LIMIT 1`,
   )
-    .bind(asset.id, asset.id, asset.id, asset.id)
+    .bind(asset.id, asset.id, asset.id, asset.id, auth.organizationId, asset.id)
     .first();
   if (linked !== null)
     throw new ApiError(
@@ -466,7 +467,9 @@ uploadRoutes.delete("/:id", async (c) => {
       "RESOURCE_CONFLICT",
       "A linked file cannot be removed.",
     );
-  await c.env.UPLOADS.delete(asset.object_key);
+  const bucket =
+    asset.bucket_name === "INVOICES" ? c.env.INVOICES : c.env.UPLOADS;
+  await bucket.delete(asset.object_key);
   const now = new Date().toISOString();
   await c.env.DB.batch([
     c.env.DB.prepare(

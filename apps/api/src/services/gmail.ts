@@ -99,7 +99,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function base64Url(value: string): string {
-  return btoa(value)
+  return bytesToBase64(new TextEncoder().encode(value))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/u, "");

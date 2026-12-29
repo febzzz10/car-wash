@@ -103,6 +103,18 @@ describe("customer history pagination", () => {
     expect(body.data.hasMore).toBe(false);
     expect(body.data.nextCursor).toBeNull();
 
+    // --- exact boundary: 2 jobs with limit=2 must report hasMore=false ---
+    res = await app.request(
+      "/api/v1/customers/customer-ch/wash-jobs?limit=2",
+      { headers },
+      env,
+    );
+    expect(res.status).toBe(200);
+    body = await res.json();
+    expect(body.data.jobs).toHaveLength(2);
+    expect(body.data.hasMore).toBe(false);
+    expect(body.data.nextCursor).toBeNull();
+
     // --- paginate 25 jobs with limit=10 ---
     const inserts: ReturnType<typeof env.DB.prepare>[] = [];
     for (let i = 3; i <= 27; i++) {

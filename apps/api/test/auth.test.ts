@@ -97,6 +97,11 @@ describe("authentication and authorization", () => {
       env,
     );
     expect(current.status).toBe(200);
+    const sessionBody = await current.json<{
+      data: { user: { fullName: string; username: string } };
+    }>();
+    expect(sessionBody.data.user.fullName).toBe("Admin User");
+    expect(sessionBody.data.user.username).toBe("admin-session");
 
     const logout = await app.request(
       "/api/v1/auth/logout",

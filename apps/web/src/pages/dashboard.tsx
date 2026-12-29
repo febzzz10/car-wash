@@ -71,6 +71,18 @@ export default function DashboardPage() {
   );
   const jobs = useApiData<readonly WashJobRecord[]>("/wash-jobs");
   const operational = jobs.data ?? [];
+  const completedJobs = operational.filter(
+    (job) => job.status === "COMPLETED" && job.total_active_seconds > 0,
+  );
+  const averageCompletedSeconds =
+    completedJobs.length > 0
+      ? Math.round(
+          completedJobs.reduce(
+            (sum, job) => sum + job.total_active_seconds,
+            0,
+          ) / completedJobs.length,
+        )
+      : null;
 
   return (
     <>
@@ -244,7 +256,11 @@ export default function DashboardPage() {
               </div>
               <div>
                 <span>Average completed time</span>
-                <strong>{duration(0)}</strong>
+                <strong>
+                  {averageCompletedSeconds === null
+                    ? "—"
+                    : duration(averageCompletedSeconds)}
+                </strong>
               </div>
             </div>
           )}

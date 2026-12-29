@@ -307,16 +307,6 @@ washJobRoutes.post("/", requirePermission("wash_jobs.create"), async (c) => {
 
   const now = new Date();
   const year = now.getUTCFullYear();
-  const sequence = await c.env.DB.prepare(
-    "SELECT current_value FROM number_sequences WHERE organization_id = ? AND branch_id = ? AND sequence_type = 'WASH_JOB' AND sequence_year = ?",
-  )
-    .bind(auth.organizationId, auth.branchId, year)
-    .first<number>("current_value");
-  const nextSequence = (sequence ?? 0) + 1;
-  const jobReference = `WJ-${year}-${String(nextSequence).padStart(6, "0")}`;
-  const jobId = crypto.randomUUID();
-  const photoId = crypto.randomUUID();
-
   const status = parsed.data.initialStatus;
   const requestHash = await sha256(JSON.stringify(parsed.data));
   const discounts = allocate(
@@ -327,138 +317,215 @@ washJobRoutes.post("/", requirePermission("wash_jobs.create"), async (c) => {
     (service, index) => service.price_minor - (discounts[index] ?? 0),
   );
   const taxes = allocate(bill.taxMinor, taxableLines);
-  const statements: D1PreparedStatement[] = [
-    c.env.DB.prepare(
-      `INSERT INTO number_sequences (organization_id, branch_id, sequence_type, sequence_year, current_value, updated_at) VALUES (?, ?, 'WASH_JOB', ?, ?, ?) ON CONFLICT (organization_id, branch_id, sequence_type, sequence_year) DO UPDATE SET current_value = excluded.current_value, updated_at = excluded.updated_at WHERE number_sequences.current_value = ?`,
-    ).bind(
-      auth.organizationId,
-      auth.branchId,
-      year,
-      nextSequence,
-      now.toISOString(),
-      nextSequence - 1,
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO wash_jobs (id, organization_id, branch_id, job_reference, customer_id, vehicle_id, assigned_user_id, assigned_user_name_snapshot, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, vehicle_type_name_snapshot, vehicle_make_snapshot, vehicle_model_snapshot, status, subtotal_minor, coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor, total_discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_amount_minor, balance_minor, tax_rate_basis_points, started_at, mandatory_photo_verified, mandatory_location_verified, location_place, location_captured_at, notes, manual_discount_reason, rounding_mode, created_by_user_id, updated_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      jobId,
-      auth.organizationId,
-      auth.branchId,
-      jobReference,
-      parsed.data.customerId,
-      parsed.data.vehicleId,
-      parsed.data.assignedUserId,
-      related.assigned_user_name,
-      related.customer_name,
-      related.customer_phone,
-      related.vehicle_registration,
-      related.vehicle_type_name,
-      related.vehicle_make,
-      related.vehicle_model,
-      status,
-      bill.subtotalMinor,
-      bill.couponDiscountMinor,
-      bill.referralDiscountMinor,
-      bill.rewardDiscountMinor,
-      bill.manualDiscountMinor,
-      bill.totalDiscountMinor,
-      bill.taxableAmountMinor,
-      bill.taxMinor,
-      bill.roundingMinor,
-      bill.totalAmountMinor,
-      bill.totalAmountMinor,
-      taxRate,
-      status === "IN_PROGRESS" ? now.toISOString() : null,
-      parsed.data.location.place,
-      parsed.data.location.capturedAt,
-      parsed.data.notes ?? null,
-      null /* manual_discount_reason — benefits removed */,
-      rounding,
-      auth.userId,
-      auth.userId,
-      now.toISOString(),
-      now.toISOString(),
-    ),
-    ...selectedServices.map((service, index) => {
-      const discount = discounts[index] ?? 0;
-      const tax = taxes[index] ?? 0;
-      return c.env.DB.prepare(
-        `INSERT INTO wash_job_items (id, wash_job_id, service_id, item_kind, service_code_snapshot, service_name_snapshot, description_snapshot, quantity, unit_price_minor, line_subtotal_minor, discount_minor, taxable_amount_minor, tax_rate_basis_points, tax_minor, line_total_minor, estimated_duration_minutes, display_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(
-        crypto.randomUUID(),
-        jobId,
-        service.id,
-        service.service_kind,
-        service.code,
-        service.name,
-        service.description,
-        service.price_minor,
-        service.price_minor,
-        discount,
-        service.price_minor - discount,
-        taxRate,
-        tax,
-        service.price_minor - discount + tax,
-        service.estimated_duration_minutes,
-        index,
-        now.toISOString(),
-      );
-    }),
-    c.env.DB.prepare(
-      `INSERT INTO vehicle_photos (id, organization_id, wash_job_id, vehicle_id, customer_id, file_asset_id, photo_type, capture_source, is_mandatory_capture, captured_at, captured_by_user_id, width_pixels, height_pixels, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'LIVE_BEFORE_WASH', 'CAMERA', 1, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      photoId,
-      auth.organizationId,
-      jobId,
-      parsed.data.vehicleId,
-      parsed.data.customerId,
-      parsed.data.photoAssetId,
-      String(photoMetadata["capturedAt"] ?? now.toISOString()),
-      auth.userId,
-      Number(photoMetadata["width"] ?? 0) || null,
-      Number(photoMetadata["height"] ?? 0) || null,
-      JSON.stringify(photoMetadata),
-      now.toISOString(),
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO idempotency_keys (id, organization_id, user_id, idempotency_key, operation_type, request_hash, response_status, response_body_json, resource_type, resource_id, state, expires_at, created_at, completed_at) VALUES (?, ?, ?, ?, 'WASH_JOB_CREATE', ?, 201, ?, 'WASH_JOB', ?, 'COMPLETED', ?, ?, ?)`,
-    ).bind(
-      crypto.randomUUID(),
-      auth.organizationId,
-      auth.userId,
-      parsed.data.idempotencyKey,
-      requestHash,
-      JSON.stringify({ id: jobId }),
-      jobId,
-      new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString(),
-      now.toISOString(),
-      now.toISOString(),
-    ),
-    auditStatement(c.env, {
-      action: "WASH_JOB_CREATED",
-      auth,
-      next: { bill, jobId, jobReference, serviceIds },
-      reason: null,
-      recordId: jobId,
-      recordType: "WASH_JOB",
-      requestId: c.get("requestId"),
-      severity: "INFO",
-    }),
-  ];
-  if (status === "IN_PROGRESS") {
-    statements.push(
+
+  const maxAttempts = 3;
+  let minNextSequence = 1;
+  let jobId = "";
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const currentSequence =
+      (await c.env.DB.prepare(
+        "SELECT current_value FROM number_sequences WHERE organization_id = ? AND branch_id = ? AND sequence_type = 'WASH_JOB' AND sequence_year = ?",
+      )
+        .bind(auth.organizationId, auth.branchId, year)
+        .first<number>("current_value")) ?? 0;
+    const nextSequence = Math.max(currentSequence + 1, minNextSequence);
+    const jobReference = `WJ-${year}-${String(nextSequence).padStart(6, "0")}`;
+    jobId = crypto.randomUUID();
+    const photoId = crypto.randomUUID();
+
+    const statements: D1PreparedStatement[] = [
       c.env.DB.prepare(
-        "INSERT INTO timer_events (id, wash_job_id, event_type, event_at, performed_by_user_id, source, created_at) VALUES (?, ?, 'START', ?, ?, 'USER', ?)",
+        `INSERT INTO number_sequences (organization_id, branch_id, sequence_type, sequence_year, current_value, updated_at) VALUES (?, ?, 'WASH_JOB', ?, ?, ?) ON CONFLICT (organization_id, branch_id, sequence_type, sequence_year) DO UPDATE SET current_value = excluded.current_value, updated_at = excluded.updated_at WHERE number_sequences.current_value = ?`,
       ).bind(
-        crypto.randomUUID(),
-        jobId,
+        auth.organizationId,
+        auth.branchId,
+        year,
+        nextSequence,
         now.toISOString(),
+        currentSequence,
+      ),
+      c.env.DB.prepare(
+        `INSERT INTO wash_jobs (id, organization_id, branch_id, job_reference, customer_id, vehicle_id, assigned_user_id, assigned_user_name_snapshot, customer_name_snapshot, customer_phone_snapshot, vehicle_registration_snapshot, vehicle_type_name_snapshot, vehicle_make_snapshot, vehicle_model_snapshot, status, subtotal_minor, coupon_discount_minor, referral_discount_minor, reward_discount_minor, manual_discount_minor, total_discount_minor, taxable_amount_minor, tax_minor, rounding_minor, total_amount_minor, balance_minor, tax_rate_basis_points, started_at, mandatory_photo_verified, mandatory_location_verified, location_place, location_captured_at, notes, manual_discount_reason, rounding_mode, created_by_user_id, updated_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        jobId,
+        auth.organizationId,
+        auth.branchId,
+        jobReference,
+        parsed.data.customerId,
+        parsed.data.vehicleId,
+        parsed.data.assignedUserId,
+        related.assigned_user_name,
+        related.customer_name,
+        related.customer_phone,
+        related.vehicle_registration,
+        related.vehicle_type_name,
+        related.vehicle_make,
+        related.vehicle_model,
+        status,
+        bill.subtotalMinor,
+        bill.couponDiscountMinor,
+        bill.referralDiscountMinor,
+        bill.rewardDiscountMinor,
+        bill.manualDiscountMinor,
+        bill.totalDiscountMinor,
+        bill.taxableAmountMinor,
+        bill.taxMinor,
+        bill.roundingMinor,
+        bill.totalAmountMinor,
+        bill.totalAmountMinor,
+        taxRate,
+        status === "IN_PROGRESS" ? now.toISOString() : null,
+        parsed.data.location.place,
+        parsed.data.location.capturedAt,
+        parsed.data.notes ?? null,
+        null /* manual_discount_reason — benefits removed */,
+        rounding,
+        auth.userId,
         auth.userId,
         now.toISOString(),
+        now.toISOString(),
       ),
-    );
+      ...selectedServices.map((service, index) => {
+        const discount = discounts[index] ?? 0;
+        const tax = taxes[index] ?? 0;
+        return c.env.DB.prepare(
+          `INSERT INTO wash_job_items (id, wash_job_id, service_id, item_kind, service_code_snapshot, service_name_snapshot, description_snapshot, quantity, unit_price_minor, line_subtotal_minor, discount_minor, taxable_amount_minor, tax_rate_basis_points, tax_minor, line_total_minor, estimated_duration_minutes, display_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          crypto.randomUUID(),
+          jobId,
+          service.id,
+          service.service_kind,
+          service.code,
+          service.name,
+          service.description,
+          service.price_minor,
+          service.price_minor,
+          discount,
+          service.price_minor - discount,
+          taxRate,
+          tax,
+          service.price_minor - discount + tax,
+          service.estimated_duration_minutes,
+          index,
+          now.toISOString(),
+        );
+      }),
+      c.env.DB.prepare(
+        `INSERT INTO vehicle_photos (id, organization_id, wash_job_id, vehicle_id, customer_id, file_asset_id, photo_type, capture_source, is_mandatory_capture, captured_at, captured_by_user_id, width_pixels, height_pixels, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'LIVE_BEFORE_WASH', 'CAMERA', 1, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        photoId,
+        auth.organizationId,
+        jobId,
+        parsed.data.vehicleId,
+        parsed.data.customerId,
+        parsed.data.photoAssetId,
+        String(photoMetadata["capturedAt"] ?? now.toISOString()),
+        auth.userId,
+        Number(photoMetadata["width"] ?? 0) || null,
+        Number(photoMetadata["height"] ?? 0) || null,
+        JSON.stringify(photoMetadata),
+        now.toISOString(),
+      ),
+      c.env.DB.prepare(
+        `INSERT INTO idempotency_keys (id, organization_id, user_id, idempotency_key, operation_type, request_hash, response_status, response_body_json, resource_type, resource_id, state, expires_at, created_at, completed_at) VALUES (?, ?, ?, ?, 'WASH_JOB_CREATE', ?, 201, ?, 'WASH_JOB', ?, 'COMPLETED', ?, ?, ?)`,
+      ).bind(
+        crypto.randomUUID(),
+        auth.organizationId,
+        auth.userId,
+        parsed.data.idempotencyKey,
+        requestHash,
+        JSON.stringify({ id: jobId }),
+        jobId,
+        new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString(),
+        now.toISOString(),
+        now.toISOString(),
+      ),
+      auditStatement(c.env, {
+        action: "WASH_JOB_CREATED",
+        auth,
+        next: { bill, jobId, jobReference, serviceIds },
+        reason: null,
+        recordId: jobId,
+        recordType: "WASH_JOB",
+        requestId: c.get("requestId"),
+        severity: "INFO",
+      }),
+    ];
+    if (status === "IN_PROGRESS") {
+      statements.push(
+        c.env.DB.prepare(
+          "INSERT INTO timer_events (id, wash_job_id, event_type, event_at, performed_by_user_id, source, created_at) VALUES (?, ?, 'START', ?, ?, 'USER', ?)",
+        ).bind(
+          crypto.randomUUID(),
+          jobId,
+          now.toISOString(),
+          auth.userId,
+          now.toISOString(),
+        ),
+      );
+    }
+
+    try {
+      await c.env.DB.batch(statements);
+      break;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("UNIQUE")) {
+        const existingKey = await c.env.DB.prepare(
+          "SELECT request_hash, resource_id FROM idempotency_keys WHERE organization_id = ? AND operation_type = 'WASH_JOB_CREATE' AND idempotency_key = ?",
+        )
+          .bind(auth.organizationId, parsed.data.idempotencyKey)
+          .first<{ request_hash: string; resource_id: string | null }>();
+        if (existingKey !== null && existingKey.resource_id !== null) {
+          if (existingKey.request_hash !== requestHash) {
+            throw new ApiError(
+              409,
+              "IDEMPOTENCY_CONFLICT",
+              "This idempotency key was already used for a different wash job.",
+            );
+          }
+          const replayJob = await c.env.DB.prepare(
+            "SELECT * FROM wash_jobs WHERE id = ? AND organization_id = ?",
+          )
+            .bind(existingKey.resource_id, auth.organizationId)
+            .first();
+          if (replayJob !== null) {
+            return c.json({
+              data: maskPhoneSnapshotRow(replayJob, auth.role),
+              idempotentReplay: true,
+              success: true,
+            });
+          }
+        }
+        if (
+          error.message.includes("vehicle_photos") ||
+          error.message.includes("file_asset_id")
+        ) {
+          throw new ApiError(
+            422,
+            "CAMERA_CAPTURE_REQUIRED",
+            "Capture a new live vehicle photo.",
+          );
+        }
+        if (
+          error.message.includes("job_reference") ||
+          error.message.includes("number_sequences") ||
+          error.message.includes("wash_jobs")
+        ) {
+          minNextSequence = nextSequence + 1;
+          if (attempt < maxAttempts - 1) {
+            continue;
+          }
+          throw new ApiError(
+            409,
+            "RESOURCE_CONFLICT",
+            "Another wash job was created simultaneously. Please retry.",
+          );
+        }
+      }
+      throw error;
+    }
   }
-  await c.env.DB.batch(statements);
   const created = await c.env.DB.prepare("SELECT * FROM wash_jobs WHERE id = ?")
     .bind(jobId)
     .first();

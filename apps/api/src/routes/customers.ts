@@ -577,21 +577,21 @@ customerRoutes.get(
         auth.organizationId,
         customerId,
         ...(cursorCreatedAt !== undefined && cursorId !== undefined
-          ? [cursorCreatedAt, cursorCreatedAt, cursorId, limit]
-          : [limit]),
+          ? [cursorCreatedAt, cursorCreatedAt, cursorId, limit + 1]
+          : [limit + 1]),
       )
       .all();
-    const jobs = rows.results;
+    const hasMore = rows.results.length > limit;
+    const jobs = hasMore ? rows.results.slice(0, limit) : rows.results;
+    const lastJob = jobs[jobs.length - 1] as Record<string, unknown> | undefined;
     const nextCursor =
-      jobs.length === limit
-        ? btoa(
-            `${(jobs[jobs.length - 1] as Record<string, unknown>).created_at as string}|${(jobs[jobs.length - 1] as Record<string, unknown>).id as string}`,
-          )
+      hasMore && lastJob !== undefined
+        ? btoa(`${lastJob.created_at as string}|${lastJob.id as string}`)
         : null;
     return c.json({
       data: {
         jobs: jobs.map((job) => maskPhoneSnapshotRow(job, auth.role)),
-        hasMore: nextCursor !== null,
+        hasMore,
         nextCursor,
       },
       success: true,

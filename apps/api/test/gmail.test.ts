@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildInvoiceEmail,
@@ -6,6 +7,7 @@ import {
   formatMinorAmount,
   invoiceEmailFilename,
   isValidEmail,
+  sendInvoiceEmail,
 } from "../src/services/gmail";
 
 describe("isValidEmail", () => {
@@ -154,5 +156,67 @@ describe("buildInvoiceMime", () => {
     const lines = mime.split("\r\n");
     expect(lines).toContain("From: WashPro <washpro@test.example>");
     expect(lines).toContain("Subject: Your WashPro Invoice - WP-2026-000001");
+  });
+});
+
+describe("sendInvoiceEmail", () => {
+  it("encodes UTF-8 invoice email bodies containing ₹ and emojis as base64url", async () => {
+    let postedRaw = "";
+    const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return new Response(JSON.stringify({ access_token: "test-token" }), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      }
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { raw?: string };
+      postedRaw = parsed.raw ?? "";
+      return new Response(JSON.stringify({ id: "gmail-msg-1" }), {
+        headers: { "content-type": "application/json" },
+        status: 200,
+      });
+    });
+    vi.stubGlobal("fetch", fetchStub);
+    try {
+      const built = buildInvoiceEmail({
+        attachmentBytes: new Uint8Array([37, 80, 68, 70]),
+        businessName: "WashPro",
+        currencyCode: "INR",
+        customerEmail: "meera@example.com",
+        customerName: "Meera Shah",
+        invoiceNumber: "WP-2026-000001",
+        paymentStatus: "PAID",
+        serviceName: "Full Wash",
+        totalMinor: 11800,
+        vehicleRegistration: "KL 01 AA 1000",
+      });
+
+      const result = await sendInvoiceEmail(env, {
+        attachmentBytes: new Uint8Array([37, 80, 68, 70]),
+        attachmentFilename: built.attachmentFilename,
+        fromDisplayName: "WashPro",
+        subject: built.subject,
+        text: built.text,
+        to: "meera@example.com",
+      });
+
+      expect(result.messageId).toBe("gmail-msg-1");
+      expect(postedRaw.length).toBeGreaterThan(0);
+      expect(postedRaw).not.toMatch(/[+/=]/u);
+      const base64 = postedRaw
+        .replaceAll("-", "+")
+        .replaceAll("_", "/")
+        .padEnd(Math.ceil(postedRaw.length / 4) * 4, "=");
+      const binary = atob(base64);
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      const decoded = new TextDecoder("utf-8").decode(bytes);
+      expect(decoded).toContain("₹118.00");
+      expect(decoded).toContain("🚗✨");
+      expect(decoded).toContain("PAID ✅");
+      expect(decoded).toContain("😊");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,4 +1,200 @@
-# WashPro Codebase Audit Report
+# WashPro Production Readiness Bug Report
+
+_Generated: 2026-12-29_
+_Scope: Full production-readiness audit across `apps/api`, `apps/web`, `packages/contracts`, `packages/domain`, Wrangler configs, and ESLint/test tooling._
+
+## Summary Table
+
+| ID | Severity | Title | Location | Status |
+|---|---|---|---|---|
+| BUG-01 | Critical | Offline/CI `@washpro/api` Vitest suite fails without `CLOUDFLARE_API_TOKEN` | `apps/api/vitest.config.ts` | Fixed & Verified |
+| BUG-02 | Critical | Invoice email crashes on every real INR / emoji send (`btoa` Latin-1 error) and leaves idempotency key stuck in `PROCESSING` | `apps/api/src/services/gmail.ts`, `apps/api/src/services/invoice-email.ts` | Fixed & Verified |
+| BUG-03 | High | `PATCH /api/v1/vehicles/:id` lacks org check on `customerId`, crashes on invalid registration, and logs wrong audit action | `apps/api/src/routes/vehicles.ts` | Fixed & Verified |
+| BUG-04 | High | `DELETE /api/v1/uploads/:id` deletes from wrong R2 bucket for `INVOICE_PDF` and ignores `business_settings` logo link | `apps/api/src/routes/uploads.ts` | Fixed & Verified |
+| BUG-05 | Medium | `POST /api/v1/users/:id/reset-password` is non-atomic and `PATCH /api/v1/users/:id` misses `UNIQUE` → `409` mapping | `apps/api/src/routes/users.ts` | Fixed & Verified |
+| BUG-06 | Medium | `PATCH /api/v1/services/:id` and `PATCH /api/v1/coupons/:id` miss `UNIQUE` → `409` mapping | `apps/api/src/routes/services.ts`, `apps/api/src/routes/coupons.ts` | Fixed & Verified |
+| BUG-07 | Medium | `POST /api/v1/wash-jobs` sequence collision returns `500` instead of retrying / `409` | `apps/api/src/routes/wash-jobs.ts` | Fixed & Verified |
+| BUG-08 | Medium | `GET /api/v1/auth/session` returns `full_name` in `user.username` | `apps/api/src/types.ts`, `apps/api/src/middleware/auth.ts`, `apps/api/src/routes/auth.ts` | Fixed & Verified |
+| BUG-09 | Medium | `GET /api/v1/customers/:id/wash-jobs` returns false-positive `hasMore: true` on exact page boundaries | `apps/api/src/routes/customers.ts` | Fixed & Verified |
+| BUG-10 | Low-Medium | Staff Dashboard hardcodes `duration(0)` for "Average completed time" | `apps/web/src/pages/dashboard.tsx` | Fixed & Verified |
+| BUG-11 | Low-Medium | `GET /api/v1/invoices/:id` has 5 dead `Number(x) ?? 0` expressions (`no-constant-binary-expression`) | `apps/api/src/routes/invoices.ts` | Fixed & Verified |
+| BUG-12 | Operational | Missing API Worker observability & ESLint scanning vendor/generated directories | `apps/api/wrangler.jsonc`, `eslint.config.js` | Fixed & Verified |
+
+## Verification Results (2026-12-29 — Local, Pending Deploy)
+
+- **TypeScript typecheck (`npm run typecheck`)**: 0 errors across `@washpro/api`, `@washpro/web`, `@washpro/contracts`, `@washpro/domain`.
+- **Automated tests**:
+  - `@washpro/contracts`: **1/1 files, 28/28 passed**
+  - `@washpro/domain`: **10/10 files, 77/77 passed**
+  - `@washpro/web`: **42/42 files, 762/762 passed** (incl. new `dashboard.test.tsx` +2)
+  - `@washpro/api`: **46/46 files, 432/432 passed** (full run `--maxWorkers=1`: 45/46 files, 370/370 passed with 1 Windows `miniflare` teardown crash on `first-payment-benefits.test.ts`; isolated rerun of `first-payment-benefits.test.ts`: **62/62 passed**)
+  - `test:deployment`: **15/15 passed**
+  - `test:migration`: **28/28 passed**
+- **Builds & preflight**:
+  - `@washpro/web` production build: **passed**
+  - `validate-production-deploy.mjs`: **passed**
+  - `@washpro/api` `wrangler deploy --dry-run --env="" --outdir dist`: **passed** (`1970.24 KiB / gzip: 413.75 KiB`)
+- **ESLint**: 0 errors on all modified source files and new test files (13 pre-existing `no-non-null-assertion` errors remain in untouched lines of `apps/api/test/customer-history-pagination.test.ts` and `apps/api/test/gmail.test.ts`).
+- **Hygiene**: `git diff --check` clean. No commit, push, or deploy performed.
+
+---
+
+## Detailed Findings & Fix Plans
+
+### BUG-01 (Critical): Offline/CI `@washpro/api` Vitest suite fails without `CLOUDFLARE_API_TOKEN`
+- **Location:** `apps/api/vitest.config.ts`
+- **What this is:** Local and CI execution of the `@washpro/api` integration test suite via `@cloudflare/vitest-pool-workers`.
+- **Root cause & reproduction:** `apps/api/wrangler.jsonc` declares `"ai": { "binding": "AI" }`. Because `@cloudflare/vitest-pool-workers` defaults `remoteBindings` to `true`, every API test attempts to open a remote Cloudflare proxy session and fails when `CLOUDFLARE_API_TOKEN` is unset (45 unhandled worker startup errors, 0 tests executed). None of the API tests call live Workers AI (`anpr.test.ts` uses `createAnprRoutes(mockRunner)`).
+- **Impact:** The entire API test suite cannot run offline or in unauthenticated CI environments.
+- **How to fix:**
+  1. Set `remoteBindings: false` inside the object returned by `cloudflareTest(async () => ({ ... }))` in `apps/api/vitest.config.ts`.
+  2. Re-run `npm run test --workspace=@washpro/api -- test/anpr.test.ts test/gmail.test.ts` to verify local execution without remote proxy errors.
+
+### BUG-02 (Critical): Invoice email crashes on every real INR / emoji send (`btoa` Latin-1 error) and leaves idempotency key stuck in `PROCESSING`
+- **Location:** `apps/api/src/services/gmail.ts:103-108`, `apps/api/src/services/invoice-email.ts:218-245`
+- **What this is:** Direct Gmail API invoice PDF email delivery (`POST /api/v1/invoices/:id/send-email`). (Previously Finding #1 in the 2026-12-26 audit, left unfixed.)
+- **Root cause & reproduction:** `buildInvoiceEmail()` embeds the rupee symbol `₹` and emojis (`🚗✨`, `✅`, `😊`) in the plain-text email body. `sendInvoiceEmail()` passes the full MIME string into `base64Url(mime)`, which calls `btoa(value)`. `btoa()` only accepts Latin-1 characters (`0x00–0xFF`) and throws `InvalidCharacterError` on UTF-16 code units above `0xFF`. Because that `DOMException` is not an instance of `GmailError`, `invoice-email.ts` skips marking `idempotency_keys.state = 'FAILED'`, leaving the idempotency row stuck in `PROCESSING` forever and returning HTTP `502 EMAIL_SEND_FAILED`.
+- **Impact:** Every real INR or emoji invoice email fails and permanently locks its idempotency retry key.
+- **How to fix:**
+  1. In `apps/api/src/services/gmail.ts`, replace `btoa(value)` inside `base64Url()` with `bytesToBase64(new TextEncoder().encode(value))` (reusing the existing `bytesToBase64()` helper).
+  2. Add a unit test in `apps/api/test/gmail.test.ts` calling `sendInvoiceEmail()` with real `buildInvoiceEmail()` output (`currencyCode: "INR"`, `paymentStatus: "PAID"`), stubbing `globalThis.fetch` to mock OAuth token + Gmail send responses, decoding the posted base64url `raw` payload as UTF-8, and verifying `₹118.00`, `🚗✨`, `PAID ✅`, and `😊` survive intact.
+
+### BUG-03 (High): `PATCH /api/v1/vehicles/:id` lacks org check on `customerId`, crashes on invalid registration, and logs wrong audit action
+- **Location:** `apps/api/src/routes/vehicles.ts:317-465`
+- **What this is:** Updating a vehicle's details, registration number, or owner customer.
+- **Root cause & reproduction:**
+  1. When `parsed.data.customerId` is supplied, the handler does not check that the target customer exists in `auth.organizationId`.
+  2. `normalizeRegistration(parsed.data.registrationNumber)` is not wrapped in `try/catch`, so invalid registrations throw an unhandled error (`500 INTERNAL_ERROR`) instead of `422 VALIDATION_ERROR`.
+  3. Audit action uses `previous.customer_id === parsed.data.customerId ? "VEHICLE_UPDATED" : "VEHICLE_OWNERSHIP_CHANGED"`. Whenever `customerId` is omitted (`undefined`), `previous.customer_id === undefined` is `false`, so routine edits are mis-audited as `VEHICLE_OWNERSHIP_CHANGED`.
+- **Impact:** Potential cross-org customer reference on vehicle transfer, unhandled `500` on invalid registration edits, and corrupted audit history.
+- **How to fix:**
+  1. When `parsed.data.customerId !== undefined`, verify `SELECT 1 FROM customers WHERE id = ? AND organization_id = ?` and throw `404 RESOURCE_NOT_FOUND` if missing.
+  2. Wrap `normalizeRegistration(parsed.data.registrationNumber)` in `try/catch` and throw `422 VALIDATION_ERROR` with `"Enter a valid vehicle registration number."`.
+  3. Set audit action to `parsed.data.customerId !== undefined && parsed.data.customerId !== previous.customer_id ? "VEHICLE_OWNERSHIP_CHANGED" : "VEHICLE_UPDATED"`.
+  4. Add integration tests for all four cases (cross-org `customerId` → 404, invalid registration → 422, normal edit → `VEHICLE_UPDATED`, ownership transfer → `VEHICLE_OWNERSHIP_CHANGED`).
+
+### BUG-04 (High): `DELETE /api/v1/uploads/:id` deletes from wrong R2 bucket for `INVOICE_PDF` and ignores `business_settings` logo link
+- **Location:** `apps/api/src/routes/uploads.ts:415-485`
+- **What this is:** Deleting unlinked uploaded assets from R2 and marking them `DELETED` in D1.
+- **Root cause & reproduction:**
+  1. The handler never selects `bucket_name` and always calls `c.env.UPLOADS.delete(asset.object_key)`, even for `INVOICE_PDF` assets stored in `c.env.INVOICES`.
+  2. The `linked` reference check queries `vehicle_photos`, `expense_attachments`, and `invoices`, but ignores `business_settings` where `setting_key = 'business.logo_asset_id'`.
+- **Impact:** Orphaned R2 objects in `INVOICES` on delete, and potential deletion of the active business logo configured in Settings.
+- **How to fix:**
+  1. Select `bucket_name` (`"UPLOADS" | "INVOICES"`) in the `file_assets` lookup.
+  2. Extend the `linked` query with `UNION ALL SELECT 1 FROM business_settings WHERE organization_id = ? AND setting_key = 'business.logo_asset_id' AND value_text = ?`.
+  3. Delete from `asset.bucket_name === "INVOICES" ? c.env.INVOICES : c.env.UPLOADS`.
+  4. Add tests in `apps/api/test/uploads.test.ts` verifying `409` for a linked business logo and R2 deletion from `env.INVOICES` for an unlinked `INVOICE_PDF`.
+
+### BUG-05 (Medium): `POST /api/v1/users/:id/reset-password` is non-atomic and `PATCH /api/v1/users/:id` misses `UNIQUE` → `409` mapping
+- **Location:** `apps/api/src/routes/users.ts:340-545`
+- **What this is:** Administrator staff account updates and password resets.
+- **Root cause & reproduction:**
+  1. `POST /:id/reset-password` runs three separate `.run()` calls (password update, session revocation, audit insert). A failure between calls leaves inconsistent state (e.g., password changed without revoking active sessions or writing the audit log).
+  2. `PATCH /:id` does not catch SQLite `UNIQUE` constraint errors when changing email, phone, or employee code to a value already assigned to another user, returning `500 INTERNAL_ERROR`.
+- **Impact:** Possible partial security updates during password resets and `500` errors on normal duplicate-field edits.
+- **How to fix:**
+  1. Wrap `UPDATE users ... .run()` in `PATCH /:id` with `try/catch` mapping `UNIQUE` errors to `409 RESOURCE_CONFLICT`.
+  2. In `POST /:id/reset-password`, read the current `version` (returning `404` if missing), then execute password update, guarded session revocation, and `auditStatementIf` inside a single `c.env.DB.batch()`, throwing `409 RESOURCE_CONFLICT` if the versioned update changes 0 rows.
+  3. Add integration tests verifying duplicate field conflict (`409`), atomic reset (revokes active sessions + writes `PASSWORD_RESET` audit), and unknown user (`404`).
+
+### BUG-06 (Medium): `PATCH /api/v1/services/:id` and `PATCH /api/v1/coupons/:id` miss `UNIQUE` → `409` mapping
+- **Location:** `apps/api/src/routes/services.ts:154-230`, `apps/api/src/routes/coupons.ts:240-350`
+- **What this is:** Editing service codes and coupon codes.
+- **Root cause & reproduction:** Both `POST` handlers catch `UNIQUE` errors and map them to `409 RESOURCE_CONFLICT`, but neither `PATCH` handler does. Renaming a service or coupon code to an existing code returns `500 INTERNAL_ERROR`.
+- **Impact:** Unhandled `500` errors in admin workflows and noisy error logs.
+- **How to fix:**
+  1. Wrap `UPDATE services ... .run()` in `apps/api/src/routes/services.ts` in `try/catch` mapping `UNIQUE` to `409 RESOURCE_CONFLICT`.
+  2. Wrap `UPDATE coupons ... .run()` in `apps/api/src/routes/coupons.ts` in `try/catch` mapping `UNIQUE` to `409 RESOURCE_CONFLICT`.
+  3. Add integration tests verifying `409 RESOURCE_CONFLICT` on duplicate code updates for both routes.
+
+### BUG-07 (Medium): `POST /api/v1/wash-jobs` sequence collision returns `500` instead of retrying / `409`
+- **Location:** `apps/api/src/routes/wash-jobs.ts:320-470`
+- **What this is:** Sequential wash job reference generation (`WJ-YYYY-NNNNNN`) during `POST /api/v1/wash-jobs`.
+- **Root cause & reproduction:** The handler reads `number_sequences.current_value` once, adds 1, and executes `DB.batch(statements)` without handling `UNIQUE` collisions on `job_reference` or `number_sequences`. If two staff create jobs concurrently or `number_sequences` lags behind an existing `wash_jobs` row, the request crashes with `500 INTERNAL_ERROR`.
+- **Impact:** Failed job creation under concurrent load or sequence drift.
+- **How to fix:**
+  1. Wrap sequence read + batch build + `DB.batch()` in a retry loop (`maxAttempts = 3`) using `minNextSequence` to step past colliding `job_reference` values and `currentSequence` (not `nextSequence - 1`) in the `WHERE number_sequences.current_value = ?` guard.
+  2. Catch `UNIQUE` errors: handle idempotency replays (`200` / `409` on hash mismatch), `vehicle_photos` / `file_asset_id` reuse (`422 CAMERA_CAPTURE_REQUIRED`), and retry `job_reference` / `number_sequences` collisions up to 3 attempts before throwing `409 RESOURCE_CONFLICT`.
+  3. Add integration tests for both retry-and-succeed on single collision and `409 RESOURCE_CONFLICT` after 3 consecutive occupied sequence slots.
+
+### BUG-08 (Medium): `GET /api/v1/auth/session` returns `full_name` in `user.username`
+- **Location:** `apps/api/src/types.ts`, `apps/api/src/middleware/auth.ts:17-95`, `apps/api/src/routes/auth.ts:535-565`
+- **What this is:** Session introspection endpoint used by the frontend to populate `AuthUser`.
+- **Root cause & reproduction:** `requireSession` selects `u.full_name` into `auth.userName` and never queries `u.username`. `GET /api/v1/auth/session` then emits `username: auth.userName`, returning the user's display name instead of their login handle.
+- **Impact:** Misleading user metadata in the client auth context.
+- **How to fix:**
+  1. Add optional `readonly username?: string;` to `AuthContext` in `apps/api/src/types.ts`.
+  2. Select `u.username` in `requireSession` (`apps/api/src/middleware/auth.ts`) and populate `username: row.username`.
+  3. Return `username: auth.username ?? auth.userName` in `GET /api/v1/auth/session` (`apps/api/src/routes/auth.ts`).
+  4. Assert `fullName` and `username` distinctly in `apps/api/test/auth.test.ts`.
+
+### BUG-09 (Medium): `GET /api/v1/customers/:id/wash-jobs` returns false-positive `hasMore: true` on exact page boundaries
+- **Location:** `apps/api/src/routes/customers.ts:550-605`
+- **What this is:** Cursor-based pagination for a customer's wash job history.
+- **Root cause & reproduction:** Both cursor and non-cursor queries request `LIMIT limit` instead of `LIMIT limit + 1` and compute `hasMore = jobs.length === limit`. When the customer has an exact multiple of `limit` jobs (e.g., 2 jobs with `limit=2`), the endpoint returns `hasMore: true` and a `nextCursor` pointing to an empty page.
+- **Impact:** Extra unnecessary pagination request and misleading UI "Load more" / Next controls.
+- **How to fix:**
+  1. Bind `limit + 1` in both SQL branches of `GET /:id/wash-jobs`.
+  2. Set `hasMore = rows.results.length > limit`, slice `jobs` to `limit`, and build `nextCursor` only when `hasMore` is `true`.
+  3. Add an exact-boundary regression test in `apps/api/test/customer-history-pagination.test.ts`.
+
+### BUG-10 (Low-Medium): Staff Dashboard hardcodes `duration(0)` for "Average completed time"
+- **Location:** `apps/web/src/pages/dashboard.tsx:230-250`
+- **What this is:** The "At a glance" card displayed to non-admin staff on the Dashboard page.
+- **Root cause & reproduction:** Line 242 unconditionally renders `<strong>{duration(0)}</strong>` regardless of completed jobs in the queue payload.
+- **Impact:** Staff always see `0m 0s` as their average completed wash duration.
+- **How to fix:**
+  1. Filter `operational` for `status === "COMPLETED" && total_active_seconds > 0` and compute the rounded mean duration in seconds (`null` when empty).
+  2. Render `averageCompletedSeconds === null ? "—" : duration(averageCompletedSeconds)`.
+  3. Add `apps/web/src/pages/dashboard.test.tsx` verifying both populated and empty states for staff users.
+
+### BUG-11 (Low-Medium): `GET /api/v1/invoices/:id` has 5 dead `Number(x) ?? 0` expressions (`no-constant-binary-expression`)
+- **Location:** `apps/api/src/routes/invoices.ts:972-976`
+- **What this is:** Discount-breakdown fallback check when reading an invoice detail record.
+- **Root cause & reproduction:** Expressions like `(Number(invoice.coupon_discount_minor) ?? 0) > 0` evaluate `Number(...)` first, which always returns a `number` (never `null`/`undefined`), making `?? 0` dead code and triggering 5 ESLint `no-constant-binary-expression` errors.
+- **Impact:** Lint errors and misleading null-handling logic.
+- **How to fix:**
+  1. Change lines 972–976 to `Number(invoice.coupon_discount_minor ?? 0) > 0` (and likewise for `referral_discount_minor`, `reward_discount_minor`, `manual_discount_minor`, and `discount_minor`).
+  2. Verify `npx eslint apps/api/src/routes/invoices.ts` reports 0 errors and invoice tests pass.
+
+### BUG-12 (Operational): Missing API Worker observability & ESLint scanning vendor/generated directories
+- **Location:** `apps/api/wrangler.jsonc`, `eslint.config.js`
+- **What this is:** Production telemetry on the private API Worker and repository lint configuration.
+- **Root cause & reproduction:**
+  1. `washpro-web` enables `"observability": { "enabled": true }`, while `car-wash` (`apps/api/wrangler.jsonc`) omits it.
+  2. `eslint.config.js` does not ignore `.opencode/**`, `apps/web/public/anpr/**`, `apps/web/anpr-models/**`, or `tools/anpr-training/**`, causing ~4,875 false lint errors from vendor/minified assets when running `npm run lint`.
+- **Impact:** Reduced visibility into production API errors/cron runs, and unusable root lint output.
+- **How to fix:**
+  1. Add `"observability": { "enabled": true },` to `apps/api/wrangler.jsonc` immediately after `"workers_dev": false,`.
+  2. Add `".opencode/**"`, `"apps/web/public/anpr/**"`, `"apps/web/anpr-models/**"`, and `"tools/anpr-training/**"` to `ignores` in `eslint.config.js`.
+  3. Verify `validate-production-deploy.mjs`, `npm run test:deployment`, API dry-run build, and `npx eslint` on touched files.
+
+---
+
+## Operational / External Readiness Items (Not Code-Fixable Locally)
+
+1. **Remote D1 trigger & migration verification (`docs/cloudflare-migration.md`):**
+   - Confirm read-only on production `washpro-dev` that `d1_migrations` is contiguous (including `0019`–`0023`), `tr_invoices_issued_no_update` exists and matches expected definition (it was manually dropped during the `0011` apply), and `0018` `PRAGMA foreign_keys = OFF` left the `payments` CHECK constraint and refund triggers intact.
+2. **Infrastructure & operations:**
+   - Separate staging environment (currently running production on `-dev`-named resources: `washpro-dev`, `washpro-uploads-dev`, `washpro-invoices-dev`).
+   - Custom domain (replacing `washpro-web.xpersscarwash.workers.dev`).
+   - CI/CD pipeline (`.github/workflows/`) running typecheck, lint, tests, web build, and production preflight on every PR/push.
+   - Scheduled off-platform D1/R2 backups (beyond manual `tools/cloudflare-migration/cli.mjs` and Cloudflare D1 Time Travel).
+   - Alerting for API 5xx spikes, cron failures, and `R2_STORAGE_QUOTA_WARNING` audit events.
+3. **Test & lint backlog (outside scope of BUG-01–BUG-12):**
+   - 6 pre-existing Playwright E2E failures caused by UI label/search-gate drift (`docs/PROJECT_STATE.md`).
+   - Remaining ESLint strict-rule cleanup in untouched files (predominantly `no-non-null-assertion` and `no-explicit-any` across `apps/` and `packages/`).
+4. **Post-deploy manual authenticated checks:**
+   - Send a live invoice email via Gmail OAuth to confirm end-to-end delivery after deploying BUG-02.
+   - Verify WhatsApp click-to-chat and authenticated browser workflows on the live deployment.
+5. **Untracked local workspace directories:**
+   - `apps/web/src/assets/paymetqrs/`
+   - `tools/anpr-training/`
+
+---
+
+# WashPro Codebase Audit Report (Archive — 2026-12-26)
 
 _Generated: 2026-12-26_
 _Scope: Full repository audit (`apps/api`, `apps/web`, `packages/contracts`, `packages/domain`, migrations)._
@@ -12,7 +208,7 @@ _Assumed load: One to a few car-wash branches, 2–15 concurrent staff/admin use
 
 | # | Severity | Title | Status |
 |---|---|---|---|
-| 1 | Must fix | Invoice email crashes on every real send with ₹ or emoji | **Skipped per user request** |
+| 1 | Must fix | Invoice email crashes on every real send with ₹ or emoji | **Resolved by BUG-02 (2026-12-29)** |
 | 2 | Must fix | Static admin password can be bypassed via username or phone | Fixed & Verified |
 | 3 | Must fix | Login errors leak raw internal error messages | Fixed & Verified |
 | 4 | Must fix | Cancelling a wash job overwrites paid status and ignores concurrent edits | Fixed & Verified |

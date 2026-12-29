@@ -349,10 +349,28 @@ vehicleRoutes.patch("/:id", requirePermission("vehicles.update"), async (c) => {
       );
     vehicleTypeId = vt.id;
   }
-  const registration =
-    parsed.data.registrationNumber === undefined
-      ? undefined
-      : normalizeRegistration(parsed.data.registrationNumber);
+  if (parsed.data.customerId !== undefined) {
+    const customer = await c.env.DB.prepare(
+      "SELECT 1 FROM customers WHERE id = ? AND organization_id = ?",
+    )
+      .bind(parsed.data.customerId, auth.organizationId)
+      .first();
+    if (customer === null) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "Customer not found.");
+    }
+  }
+  let registration: ReturnType<typeof normalizeRegistration> | undefined;
+  if (parsed.data.registrationNumber !== undefined) {
+    try {
+      registration = normalizeRegistration(parsed.data.registrationNumber);
+    } catch {
+      throw new ApiError(
+        422,
+        "VALIDATION_ERROR",
+        "Enter a valid vehicle registration number.",
+      );
+    }
+  }
   const modelNormalized: {
     readonly name: string;
     readonly normalizedName: string;
@@ -454,9 +472,10 @@ vehicleRoutes.patch("/:id", requirePermission("vehicles.update"), async (c) => {
       c.env,
       {
         action:
-          previous.customer_id === parsed.data.customerId
-            ? "VEHICLE_UPDATED"
-            : "VEHICLE_OWNERSHIP_CHANGED",
+          parsed.data.customerId !== undefined &&
+          parsed.data.customerId !== previous.customer_id
+            ? "VEHICLE_OWNERSHIP_CHANGED"
+            : "VEHICLE_UPDATED",
         auth,
         next: parsed.data,
         previous,

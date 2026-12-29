@@ -164,45 +164,57 @@ serviceRoutes.patch("/:id", requirePermission("services.manage"), async (c) => {
   if (previous === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "Service not found.");
   const now = new Date().toISOString();
-  const result = await c.env.DB.prepare(
-    `UPDATE services SET
-      code = COALESCE(?, code), name = COALESCE(?, name),
-      description = CASE WHEN ? = 1 THEN ? ELSE description END,
-      category = CASE WHEN ? = 1 THEN ? ELSE category END,
-      service_kind = COALESCE(?, service_kind), base_price_minor = COALESCE(?, base_price_minor),
-      estimated_duration_minutes = CASE WHEN ? = 1 THEN ? ELSE estimated_duration_minutes END,
-      is_taxable = COALESCE(?, is_taxable),
-      tax_rate_basis_points = CASE WHEN ? = 1 THEN ? ELSE tax_rate_basis_points END,
-      display_order = COALESCE(?, display_order), updated_by_user_id = ?,
-      updated_at = ?, version = version + 1
-     WHERE id = ? AND organization_id = ? AND version = ?`,
-  )
-    .bind(
-      parsed.data.code === undefined ? null : normalizeCode(parsed.data.code),
-      parsed.data.name ?? null,
-      parsed.data.description === undefined ? 0 : 1,
-      parsed.data.description ?? null,
-      parsed.data.category === undefined ? 0 : 1,
-      parsed.data.category ?? null,
-      parsed.data.serviceKind ?? null,
-      parsed.data.basePriceMinor ?? null,
-      parsed.data.estimatedDurationMinutes === undefined ? 0 : 1,
-      parsed.data.estimatedDurationMinutes ?? null,
-      parsed.data.isTaxable === undefined
-        ? null
-        : parsed.data.isTaxable
-          ? 1
-          : 0,
-      parsed.data.taxRateBasisPoints === undefined ? 0 : 1,
-      parsed.data.taxRateBasisPoints ?? null,
-      parsed.data.displayOrder ?? null,
-      auth.userId,
-      now,
-      c.req.param("id"),
-      auth.organizationId,
-      parsed.data.version,
+  let result: D1Result;
+  try {
+    result = await c.env.DB.prepare(
+      `UPDATE services SET
+        code = COALESCE(?, code), name = COALESCE(?, name),
+        description = CASE WHEN ? = 1 THEN ? ELSE description END,
+        category = CASE WHEN ? = 1 THEN ? ELSE category END,
+        service_kind = COALESCE(?, service_kind), base_price_minor = COALESCE(?, base_price_minor),
+        estimated_duration_minutes = CASE WHEN ? = 1 THEN ? ELSE estimated_duration_minutes END,
+        is_taxable = COALESCE(?, is_taxable),
+        tax_rate_basis_points = CASE WHEN ? = 1 THEN ? ELSE tax_rate_basis_points END,
+        display_order = COALESCE(?, display_order), updated_by_user_id = ?,
+        updated_at = ?, version = version + 1
+       WHERE id = ? AND organization_id = ? AND version = ?`,
     )
-    .run();
+      .bind(
+        parsed.data.code === undefined ? null : normalizeCode(parsed.data.code),
+        parsed.data.name ?? null,
+        parsed.data.description === undefined ? 0 : 1,
+        parsed.data.description ?? null,
+        parsed.data.category === undefined ? 0 : 1,
+        parsed.data.category ?? null,
+        parsed.data.serviceKind ?? null,
+        parsed.data.basePriceMinor ?? null,
+        parsed.data.estimatedDurationMinutes === undefined ? 0 : 1,
+        parsed.data.estimatedDurationMinutes ?? null,
+        parsed.data.isTaxable === undefined
+          ? null
+          : parsed.data.isTaxable
+            ? 1
+            : 0,
+        parsed.data.taxRateBasisPoints === undefined ? 0 : 1,
+        parsed.data.taxRateBasisPoints ?? null,
+        parsed.data.displayOrder ?? null,
+        auth.userId,
+        now,
+        c.req.param("id"),
+        auth.organizationId,
+        parsed.data.version,
+      )
+      .run();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("UNIQUE")) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "That service code is already in use.",
+      );
+    }
+    throw error;
+  }
   if (result.meta.changes === 0)
     throw new ApiError(
       409,

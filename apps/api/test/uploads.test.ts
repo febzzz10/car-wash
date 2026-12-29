@@ -249,4 +249,51 @@ describe("upload authorization", () => {
       error: { code: "AUTH_PERMISSION_DENIED" },
     });
   });
+
+  it("blocks deleting a business logo referenced in business_settings", async () => {
+    await insertAsset({
+      id: "asset-active-logo",
+      objectKey: "org-upload/branch-upload/business-assets/active-logo.png",
+      ownerId: "user-upload",
+      type: "BUSINESS_LOGO",
+    });
+    await env.DB.prepare(
+      "INSERT INTO business_settings (id, organization_id, branch_id, setting_key, value_type, value_text, updated_by_user_id, updated_at) VALUES ('setting-logo-1', 'org-upload', 'branch-upload', 'business.logo_asset_id', 'STRING', 'asset-active-logo', 'user-upload', ?)",
+    )
+      .bind(timestamp)
+      .run();
+
+    const response = await app.request(
+      "/api/v1/uploads/asset-active-logo",
+      { headers: await mutationHeaders(), method: "DELETE" },
+      env,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: { code: "RESOURCE_CONFLICT" },
+    });
+  });
+
+  it("deletes unlinked INVOICE_PDF assets from the INVOICES R2 bucket", async () => {
+    const key = "org-upload/branch-upload/invoices/unlinked.pdf";
+    await env.INVOICES.put(key, new TextEncoder().encode("%PDF-1.4"));
+    await env.DB.prepare(
+      "INSERT INTO file_assets (id, organization_id, branch_id, bucket_name, object_key, original_filename, mime_type, size_bytes, asset_type, access_level, upload_status, uploaded_by_user_id, created_at, ready_at) VALUES ('asset-invoice-pdf', 'org-upload', 'branch-upload', 'INVOICES', ?, 'inv.pdf', 'application/pdf', 8, 'INVOICE_PDF', 'PRIVATE', 'READY', 'user-upload', ?, ?)",
+    )
+      .bind(key, timestamp, timestamp)
+      .run();
+
+    const response = await app.request(
+      "/api/v1/uploads/asset-invoice-pdf",
+      { headers: await mutationHeaders(), method: "DELETE" },
+      env,
+    );
+    expect(response.status).toBe(204);
+    expect(await env.INVOICES.get(key)).toBeNull();
+    expect(
+      await env.DB.prepare(
+        "SELECT upload_status FROM file_assets WHERE id = 'asset-invoice-pdf'",
+      ).first("upload_status"),
+    ).toBe("DELETED");
+  });
 });

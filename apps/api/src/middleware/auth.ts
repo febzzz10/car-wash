@@ -27,6 +27,7 @@ interface SessionRow {
   readonly session_status: string;
   readonly user_id: string;
   readonly user_status: UserStatus;
+  readonly username: string;
 }
 
 const legacyPermissionAliases: Readonly<Record<string, Permission>> = {
@@ -63,7 +64,7 @@ export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
     `SELECT
       s.id AS session_id, s.organization_id, s.status AS session_status,
       s.expires_at, s.login_location_status, s.login_location_place,
-      u.id AS user_id, u.default_branch_id, u.full_name,
+      u.id AS user_id, u.default_branch_id, u.full_name, u.username,
       u.role, u.status AS user_status, u.permissions_json
     FROM user_sessions s
     INNER JOIN users u ON u.id = s.user_id AND u.organization_id = s.organization_id
@@ -96,6 +97,7 @@ export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
     sessionId: row.session_id,
     userId: row.user_id,
     userName: row.full_name,
+    username: row.username,
   };
   c.set("auth", auth);
   c.set("rawSessionToken", rawToken);

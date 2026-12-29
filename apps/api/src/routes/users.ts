@@ -367,35 +367,47 @@ userRoutes.patch("/:id", async (c) => {
       employeeCodeNormalized = null;
     }
   }
-  const result = await c.env.DB.prepare(
-    `UPDATE users SET full_name = COALESCE(?, full_name), email = CASE WHEN ? = 1 THEN ? ELSE email END, email_normalized = CASE WHEN ? = 1 THEN ? ELSE email_normalized END, phone = CASE WHEN ? = 1 THEN ? ELSE phone END, phone_normalized = CASE WHEN ? = 1 THEN ? ELSE phone_normalized END, employee_code = CASE WHEN ? = 1 THEN ? ELSE employee_code END, employee_code_normalized = CASE WHEN ? = 1 THEN ? ELSE employee_code_normalized END, role = COALESCE(?, role), permissions_json = COALESCE(?, permissions_json), updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?`,
-  )
-    .bind(
-      parsed.data.fullName ?? null,
-      parsed.data.email === undefined ? 0 : 1,
-      parsed.data.email ?? null,
-      parsed.data.email === undefined ? 0 : 1,
-      parsed.data.email === undefined
-        ? null
-        : normalizeEmail(parsed.data.email),
-      parsed.data.phone === undefined ? 0 : 1,
-      parsed.data.phone ?? null,
-      parsed.data.phone === undefined ? 0 : 1,
-      phoneNormalized ?? null,
-      parsed.data.employeeCode === undefined ? 0 : 1,
-      employeeCode ?? null,
-      parsed.data.employeeCode === undefined ? 0 : 1,
-      employeeCodeNormalized ?? null,
-      parsed.data.role ?? null,
-      parsed.data.permissions === undefined
-        ? null
-        : JSON.stringify(parsed.data.permissions),
-      new Date().toISOString(),
-      c.req.param("id"),
-      auth.organizationId,
-      parsed.data.version,
+  let result: D1Result;
+  try {
+    result = await c.env.DB.prepare(
+      `UPDATE users SET full_name = COALESCE(?, full_name), email = CASE WHEN ? = 1 THEN ? ELSE email END, email_normalized = CASE WHEN ? = 1 THEN ? ELSE email_normalized END, phone = CASE WHEN ? = 1 THEN ? ELSE phone END, phone_normalized = CASE WHEN ? = 1 THEN ? ELSE phone_normalized END, employee_code = CASE WHEN ? = 1 THEN ? ELSE employee_code END, employee_code_normalized = CASE WHEN ? = 1 THEN ? ELSE employee_code_normalized END, role = COALESCE(?, role), permissions_json = COALESCE(?, permissions_json), updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?`,
     )
-    .run();
+      .bind(
+        parsed.data.fullName ?? null,
+        parsed.data.email === undefined ? 0 : 1,
+        parsed.data.email ?? null,
+        parsed.data.email === undefined ? 0 : 1,
+        parsed.data.email === undefined
+          ? null
+          : normalizeEmail(parsed.data.email),
+        parsed.data.phone === undefined ? 0 : 1,
+        parsed.data.phone ?? null,
+        parsed.data.phone === undefined ? 0 : 1,
+        phoneNormalized ?? null,
+        parsed.data.employeeCode === undefined ? 0 : 1,
+        employeeCode ?? null,
+        parsed.data.employeeCode === undefined ? 0 : 1,
+        employeeCodeNormalized ?? null,
+        parsed.data.role ?? null,
+        parsed.data.permissions === undefined
+          ? null
+          : JSON.stringify(parsed.data.permissions),
+        new Date().toISOString(),
+        c.req.param("id"),
+        auth.organizationId,
+        parsed.data.version,
+      )
+      .run();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("UNIQUE")) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "The email, phone, or employee code is already in use.",
+      );
+    }
+    throw error;
+  }
   if (result.meta.changes === 0)
     throw new ApiError(
       409,
@@ -517,28 +529,47 @@ userRoutes.post("/:id/reset-password", async (c) => {
     parsed.data.temporaryPassword,
     c.env.SESSION_PEPPER,
   );
-  const now = new Date().toISOString();
-  const result = await c.env.DB.prepare(
-    "UPDATE users SET password_hash = ?, must_change_password = 1, password_changed_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ?",
+  const userId = c.req.param("id");
+  const existing = await c.env.DB.prepare(
+    "SELECT version FROM users WHERE id = ? AND organization_id = ?",
   )
-    .bind(hash, now, now, c.req.param("id"), auth.organizationId)
-    .run();
-  if (result.meta.changes === 0)
+    .bind(userId, auth.organizationId)
+    .first<{ version: number }>();
+  if (existing === null)
     throw new ApiError(404, "RESOURCE_NOT_FOUND", "User not found.");
-  await c.env.DB.prepare(
-    "UPDATE user_sessions SET status = 'REVOKED', revoked_at = ?, revoked_reason = 'ADMIN_PASSWORD_RESET' WHERE user_id = ? AND organization_id = ? AND status = 'ACTIVE'",
-  )
-    .bind(now, c.req.param("id"), auth.organizationId)
-    .run();
-  await auditStatement(c.env, {
-    action: "PASSWORD_RESET",
-    auth,
-    reason: "Password changed by administrator",
-    recordId: c.req.param("id"),
-    recordType: "USER",
-    requestId: c.get("requestId"),
-    severity: "CRITICAL",
-  }).run();
+  const nextVersion = existing.version + 1;
+  const now = new Date().toISOString();
+  const guardSql =
+    "EXISTS (SELECT 1 FROM users WHERE id = ? AND organization_id = ? AND version = ?)";
+  const guardParams = [userId, auth.organizationId, nextVersion];
+  const results = await c.env.DB.batch([
+    c.env.DB.prepare(
+      "UPDATE users SET password_hash = ?, must_change_password = 1, password_changed_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND organization_id = ? AND version = ?",
+    ).bind(hash, now, now, userId, auth.organizationId, existing.version),
+    c.env.DB.prepare(
+      `UPDATE user_sessions SET status = 'REVOKED', revoked_at = ?, revoked_reason = 'ADMIN_PASSWORD_RESET' WHERE user_id = ? AND organization_id = ? AND status = 'ACTIVE' AND ${guardSql}`,
+    ).bind(now, userId, auth.organizationId, ...guardParams),
+    auditStatementIf(
+      c.env,
+      {
+        action: "PASSWORD_RESET",
+        auth,
+        reason: "Password changed by administrator",
+        recordId: userId,
+        recordType: "USER",
+        requestId: c.get("requestId"),
+        severity: "CRITICAL",
+      },
+      guardSql,
+      guardParams,
+    ),
+  ]);
+  if ((results[0]?.meta.changes ?? 0) === 0)
+    throw new ApiError(
+      409,
+      "RESOURCE_CONFLICT",
+      "The account changed on another device.",
+    );
   return c.body(null, 204);
 });
 

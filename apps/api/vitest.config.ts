@@ -7,6 +7,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [
     cloudflareTest(async () => ({
+      remoteBindings: false,
       miniflare: {
         bindings: {
           ALLOWED_ORIGINS: "https://washpro.test",

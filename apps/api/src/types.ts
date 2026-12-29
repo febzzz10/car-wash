@@ -17,6 +17,7 @@ export interface AuthContext {
   readonly sessionId: string;
   readonly userId: string;
   readonly userName: string;
+  readonly username?: string;
 }
 
 export interface AppBindings {

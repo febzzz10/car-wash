@@ -557,7 +557,7 @@ protectedAuthRoutes.get("/session", async (c) => {
         id: auth.userId,
         permissions: auth.permissions,
         role: auth.role,
-        username: auth.userName,
+        username: auth.username ?? auth.userName,
       },
     },
     success: true,
